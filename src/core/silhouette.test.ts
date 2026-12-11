@@ -38,6 +38,7 @@ describe('extractObject', () => {
     expect(cut.box).toEqual({ x0: 10, y0: 20, x1: 29, y1: 49 });
     expect(cut.profile.aspect).toBeCloseTo(30 / 20, 5);
     for (const radius of cut.profile.radii) expect(radius).toBeCloseTo(0.5, 5);
+    for (const center of cut.profile.centers) expect(center).toBeCloseTo(0, 5);
   });
 
   it('손(살색)은 빼고 물건만 남긴다', () => {
@@ -49,6 +50,31 @@ describe('extractObject', () => {
     const cut = extractObject(frame, background, { rows: 4 });
     expect(cut).not.toBeNull();
     expect(cut?.box).toEqual({ x0: 20, y0: 20, x1: 35, y1: 45 });
+  });
+
+  it('물건 안쪽의 구멍(반사로 안 잡힌 점)을 메운다', () => {
+    const background = solid(20, 20, 20);
+    const frame = solid(20, 20, 20);
+    paintBox(frame, 10, 20, 29, 49, [10, 200, 220]);
+    paintBox(frame, 18, 30, 21, 33, [20, 20, 20]); // 한가운데가 배경색과 같아진 부분
+
+    const cut = extractObject(frame, background, { rows: 4 });
+    expect(cut).not.toBeNull();
+    expect(cut?.mask[31 * W + 19]).toBe(1);
+  });
+
+  it('기울어진 물건은 줄마다 가운데가 다르게 나온다', () => {
+    const background = solid(20, 20, 20);
+    const frame = solid(20, 20, 20);
+    for (let y = 20; y <= 49; y++) {
+      const shift = Math.round((y - 20) / 3);
+      paintBox(frame, 8 + shift, y, 17 + shift, y, [10, 200, 220]);
+    }
+    const cut = extractObject(frame, background, { rows: 4 });
+    const centers = cut?.profile.centers;
+    expect(centers).toBeDefined();
+    if (!centers) return;
+    expect(centers[3] ?? 0).toBeGreaterThan(centers[0] ?? 0);
   });
 
   it('달라진 게 없거나 사진 크기가 다르면 null', () => {

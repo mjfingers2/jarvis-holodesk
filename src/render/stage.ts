@@ -1,30 +1,64 @@
 /**
- * 3D 덩어리를 웹캠 화면 위에 띄워서 보여 준다 (Three.js).
+ * 홀로그램을 웹캠 화면 위에 띄운다 (Three.js).
+ * 보기 방식(채움·뼈대·설계도·투시), 부품 펼치기, 단면 자르기, 생겨나는 연출을 맡는다.
  * 밖에서 쓰는 것: createStage 하나.
  */
 
 import * as THREE from 'three';
-import type { Mesh as HoloMesh } from '../core/mesh';
+import type { Bounds, Mesh as HoloMesh, Part } from '../core/mesh';
 import { meshBounds } from '../core/mesh';
+import type { Transform } from '../core/transform';
+import { createGearLayer, type GearView } from './gearLayer';
+
+export type ViewMode = 'solid' | 'wire' | 'blueprint' | 'xray';
+
+export interface ViewOptions {
+  readonly mode: ViewMode;
+  /** 부품 사이를 벌리는 정도. 0 이면 붙어 있음 */
+  readonly explode: number;
+  /** 0~1 높이에서 윗부분을 잘라 낸다. null 이면 안 자름 */
+  readonly clip: number | null;
+}
 
 export interface Stage {
-  /** 덩어리를 화면에 올린다. 없으면 비운다. */
-  show(mesh: HoloMesh | null, color: number): void;
-  /** 손으로 돌리기 (화면 비율 이동량) */
-  spin(dx: number, dy: number): void;
+  /** 부품들을 올린다. null 이면 비운다. */
+  show(parts: readonly Part[] | null, color: number): void;
+  setView(options: ViewOptions): void;
+  apply(transform: Transform): void;
+  /** 몸에 붙는 장비들을 놓는다 (홀로그램과 따로 움직인다) */
+  showGear(items: readonly GearView[]): void;
+  /** 지금 올라와 있는 것 전체가 차지하는 상자 */
+  measure(): Bounds;
   resize(): void;
   dispose(): void;
+}
+
+const EMPTY_BOUNDS: Bounds = { min: [0, 0, 0], max: [0, 0, 0] };
+/** 홀로그램이 "생겨나는" 데 걸리는 시간(초) */
+const MATERIALIZE_SECONDS = 0.9;
+
+interface PartView {
+  readonly mesh: THREE.Mesh;
+  readonly edges: THREE.LineSegments;
+  readonly baseY: number;
+  readonly height: number;
+  readonly index: number;
+  /** 스캔한 사진. 없으면 단색으로 칠한다 */
+  readonly photo: THREE.Texture | null;
 }
 
 export function createStage(canvas: HTMLCanvasElement): Stage {
   const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+  renderer.localClippingEnabled = true;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
   camera.position.set(0, 0, 4);
 
   const pivot = new THREE.Group();
+  const content = new THREE.Group();
+  pivot.add(content);
   scene.add(pivot);
 
   scene.add(new THREE.AmbientLight(0x5fd8ff, 0.7));
@@ -35,60 +69,226 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   rim.position.set(-3, 1, -2);
   scene.add(rim);
 
-  let current: THREE.Mesh | null = null;
-  let spinY = 0;
-  let spinX = 0;
-  let auto = true;
+  // 바닥 격자와 받침 고리 — 홀로그램이 떠 있어 보이게 하는 장치
+  const floor = new THREE.GridHelper(4, 16, 0x5fe3ff, 0x1d5a78);
+  (floor.material as THREE.Material).transparent = true;
+  (floor.material as THREE.Material).opacity = 0.22;
+  const base = new THREE.Mesh(
+    new THREE.RingGeometry(0.95, 1.02, 64),
+    new THREE.MeshBasicMaterial({ color: 0x5fe3ff, transparent: true, opacity: 0.5, side: THREE.DoubleSide }),
+  );
+  base.rotation.x = -Math.PI / 2;
+  const stand = new THREE.Group();
+  stand.add(floor, base);
+  stand.visible = false;
+  scene.add(stand);
+
+  const gearLayer = createGearLayer(scene, camera);
+  let gear: readonly GearView[] = [];
+
+  const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  const revealPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+
+  let views: PartView[] = [];
+  let color = 0x5fe3ff;
+  let bounds: Bounds = EMPTY_BOUNDS;
+  let fit = 1;
+  let options: ViewOptions = { mode: 'solid', explode: 0, clip: null };
+  let materializeLeft = 0;
+  let frame = 0;
+  let lastAt = performance.now();
 
   function clear(): void {
-    if (!current) return;
-    pivot.remove(current);
-    current.geometry.dispose();
-    (current.material as THREE.Material).dispose();
-    current = null;
+    for (const view of views) {
+      content.remove(view.mesh, view.edges);
+      view.mesh.geometry.dispose();
+      (view.mesh.material as THREE.Material).dispose();
+      view.edges.geometry.dispose();
+      (view.edges.material as THREE.Material).dispose();
+      view.photo?.dispose();
+    }
+    views = [];
+    stand.visible = false;
+    bounds = EMPTY_BOUNDS;
   }
 
-  function show(mesh: HoloMesh | null, color: number): void {
-    clear();
-    if (!mesh || mesh.positions.length === 0) return;
-
+  function toGeometry(mesh: HoloMesh): THREE.BufferGeometry {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions.slice(), 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(mesh.normals.slice(), 3));
+    if (mesh.uvs.length === (mesh.positions.length / 3) * 2) {
+      geometry.setAttribute('uv', new THREE.BufferAttribute(mesh.uvs.slice(), 2));
+    }
     geometry.setIndex(new THREE.BufferAttribute(mesh.indices.slice(), 1));
-
-    const material = new THREE.MeshStandardMaterial({
-      color,
-      metalness: 0.35,
-      roughness: 0.35,
-      emissive: new THREE.Color(color).multiplyScalar(0.12),
-      transparent: true,
-      opacity: 0.92,
-    });
-
-    const bounds = meshBounds(mesh);
-    const size = Math.max(
-      bounds.max[0] - bounds.min[0],
-      bounds.max[1] - bounds.min[1],
-      bounds.max[2] - bounds.min[2],
-      1e-3,
-    );
-    const scale = 1.6 / size;
-
-    current = new THREE.Mesh(geometry, material);
-    current.scale.setScalar(scale);
-    current.position.set(
-      -((bounds.min[0] + bounds.max[0]) / 2) * scale,
-      -((bounds.min[1] + bounds.max[1]) / 2) * scale,
-      -((bounds.min[2] + bounds.max[2]) / 2) * scale,
-    );
-    pivot.add(current);
+    return geometry;
   }
 
-  function spin(dx: number, dy: number): void {
-    auto = false;
-    spinY += dx * 6;
-    spinX = Math.max(-1.2, Math.min(1.2, spinX + dy * 6));
+  /** 스캔한 사진을 3D 에 입힐 수 있게 바꾼다. uv 는 glTF 방식(위가 0)이라 뒤집지 않는다. */
+  function toPhoto(dataUrl: string | undefined): THREE.Texture | null {
+    if (!dataUrl) return null;
+    const photo = new THREE.TextureLoader().load(dataUrl, () => {
+      /* 다 읽히면 다음 프레임에 저절로 보인다 */
+    });
+    photo.flipY = false;
+    photo.colorSpace = THREE.SRGBColorSpace;
+    photo.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    return photo;
+  }
+
+  function show(parts: readonly Part[] | null, nextColor: number): void {
+    clear();
+    color = nextColor;
+    if (!parts || parts.length === 0) return;
+
+    let min: [number, number, number] = [Infinity, Infinity, Infinity];
+    let max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+
+    parts.forEach((part, index) => {
+      if (part.mesh.positions.length === 0) return;
+      const partBounds = meshBounds(part.mesh);
+      const lowY = partBounds.min[1] * part.scale + part.offsetY;
+      const highY = partBounds.max[1] * part.scale + part.offsetY;
+      min = [
+        Math.min(min[0], partBounds.min[0] * part.scale),
+        Math.min(min[1], lowY),
+        Math.min(min[2], partBounds.min[2] * part.scale),
+      ];
+      max = [
+        Math.max(max[0], partBounds.max[0] * part.scale),
+        Math.max(max[1], highY),
+        Math.max(max[2], partBounds.max[2] * part.scale),
+      ];
+
+      const geometry = toGeometry(part.mesh);
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
+      mesh.scale.setScalar(part.scale);
+
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geometry, 24),
+        new THREE.LineBasicMaterial({ color: 0xaef2ff, transparent: true, opacity: 0.85 }),
+      );
+      edges.scale.setScalar(part.scale);
+      edges.visible = false;
+
+      content.add(mesh, edges);
+      views.push({
+        mesh,
+        edges,
+        baseY: part.offsetY,
+        height: highY - lowY,
+        index,
+        photo: toPhoto(part.texture),
+      });
+    });
+
+    if (views.length === 0) return;
+    bounds = { min, max };
+
+    const size = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2], 1e-3);
+    fit = 1.6 / size;
+    stand.visible = true;
+    materializeLeft = MATERIALIZE_SECONDS;
+    frameModel();
+    paint();
+  }
+
+  /** 펼친 만큼 늘어난 높이까지 화면에 들어오도록 크기와 위치를 다시 잡는다. */
+  function frameModel(): void {
+    const totalHeight = Math.max(1e-3, bounds.max[1] - bounds.min[1]);
+    const spread = options.explode * totalHeight * 0.35 * Math.max(0, views.length - 1);
+    const shrink = (totalHeight + spread) / totalHeight;
+    const scale = fit / shrink;
+
+    content.scale.setScalar(scale);
+    content.position.set(
+      -((bounds.min[0] + bounds.max[0]) / 2) * scale,
+      -((bounds.min[1] + bounds.max[1]) / 2 + spread / 2) * scale,
+      -((bounds.min[2] + bounds.max[2]) / 2) * scale,
+    );
+    stand.position.y = -((totalHeight + spread) / 2) * scale - 0.08;
+  }
+
+  /** 지금 보기 방식에 맞는 재료를 각 부품에 입힌다. */
+  function paint(): void {
+    const planes: THREE.Plane[] = [];
+    if (options.clip !== null) planes.push(clipPlane);
+    if (materializeLeft > 0) planes.push(revealPlane);
+
+    for (const view of views) {
+      const old = view.mesh.material as THREE.Material;
+      old.dispose();
+      view.mesh.material = makeMaterial(options.mode, color, planes, view.photo);
+      view.edges.visible = options.mode === 'blueprint' || options.mode === 'xray';
+      (view.edges.material as THREE.LineBasicMaterial).clippingPlanes = planes;
+      (view.edges.material as THREE.LineBasicMaterial).opacity = options.mode === 'xray' ? 0.45 : 0.9;
+    }
+  }
+
+  function makeMaterial(
+    mode: ViewMode,
+    base: number,
+    planes: THREE.Plane[],
+    photo: THREE.Texture | null,
+  ): THREE.Material {
+    const shared = { clippingPlanes: planes, clipShadows: true, side: THREE.DoubleSide as THREE.Side };
+    switch (mode) {
+      case 'wire':
+        return new THREE.MeshBasicMaterial({ ...shared, color: base, wireframe: true, transparent: true, opacity: 0.75 });
+      case 'blueprint':
+        return new THREE.MeshBasicMaterial({ ...shared, color: 0x071d2e, transparent: true, opacity: 0.88 });
+      case 'xray':
+        return new THREE.MeshBasicMaterial({
+          ...shared,
+          color: base,
+          transparent: true,
+          opacity: 0.2,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+      case 'solid':
+      default:
+        // 사진이 있으면 색을 건드리지 않는다 — 스캔한 그대로 보여야 하니까.
+        return new THREE.MeshStandardMaterial({
+          ...shared,
+          color: photo ? 0xffffff : base,
+          map: photo,
+          metalness: photo ? 0.05 : 0.35,
+          roughness: photo ? 0.7 : 0.35,
+          emissive: new THREE.Color(photo ? 0x2b6c87 : base).multiplyScalar(photo ? 0.16 : 0.12),
+          transparent: true,
+          opacity: photo ? 0.97 : 0.92,
+        });
+    }
+  }
+
+  function setView(next: ViewOptions): void {
+    const repaint =
+      next.mode !== options.mode || (next.clip === null) !== (options.clip === null);
+    options = next;
+    if (repaint) paint();
+    layout();
+  }
+
+  /** 부품을 펼치고 자르는 높이를 반영한다. */
+  function layout(): void {
+    const totalHeight = Math.max(1e-3, bounds.max[1] - bounds.min[1]);
+    for (const view of views) {
+      const push = options.explode * totalHeight * 0.35 * view.index;
+      view.mesh.position.y = view.baseY + push;
+      view.edges.position.y = view.mesh.position.y;
+    }
+    frameModel();
+    if (options.clip !== null) {
+      const cut = bounds.min[1] + totalHeight * options.clip;
+      clipPlane.constant = (cut - (bounds.min[1] + bounds.max[1]) / 2) * content.scale.x;
+    }
+  }
+
+  function apply(transform: Transform): void {
+    pivot.rotation.y = transform.yaw;
+    pivot.rotation.x = transform.pitch;
+    pivot.scale.setScalar(transform.scale);
+    stand.scale.setScalar(transform.scale);
   }
 
   function resize(): void {
@@ -99,24 +299,41 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     camera.updateProjectionMatrix();
   }
 
-  let frame = 0;
   function loop(): void {
     frame = requestAnimationFrame(loop);
-    if (auto) spinY += 0.006;
-    pivot.rotation.y = spinY;
-    pivot.rotation.x = spinX;
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - lastAt) / 1000);
+    lastAt = now;
+
+    gearLayer.update(gear, now / 1000);
+
+    if (materializeLeft > 0 && views.length > 0) {
+      materializeLeft = Math.max(0, materializeLeft - dt);
+      const done = 1 - materializeLeft / MATERIALIZE_SECONDS;
+      const half = ((bounds.max[1] - bounds.min[1]) / 2) * content.scale.x;
+      revealPlane.constant = -half + done * half * 2.2;
+      if (materializeLeft === 0) paint();
+    }
+
     renderer.render(scene, camera);
   }
+
   resize();
   loop();
 
   return {
     show,
-    spin,
+    setView,
+    apply,
+    showGear(items) {
+      gear = items;
+    },
+    measure: () => bounds,
     resize,
     dispose() {
       cancelAnimationFrame(frame);
       clear();
+      gearLayer.dispose();
       renderer.dispose();
     },
   };

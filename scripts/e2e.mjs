@@ -26,10 +26,12 @@ const context = await browser.newContext({
   permissions: ['camera', 'microphone'],
 });
 const page = await context.newPage();
+page.setDefaultTimeout(90000);
 
 const errors = [];
 page.on('console', (m) => {
-  if (m.type() === 'error') errors.push(m.text());
+  // XNNPACK 줄은 미디어파이프가 켜질 때 찍는 안내문이지 오류가 아니다.
+  if (m.type() === 'error' && !m.text().includes('XNNPACK')) errors.push(m.text());
 });
 page.on('pageerror', (e) => errors.push(String(e)));
 
@@ -44,7 +46,7 @@ check('부팅 화면이 뜬다', await page.locator('#bootStart').isVisible());
 
 await page.click('#bootStart');
 await page.waitForSelector('#hud:not([hidden])', { timeout: 20000 });
-await page.waitForTimeout(3500);
+await page.waitForTimeout(6000);
 check('홀로데스크가 열린다', await page.locator('#status').isVisible());
 check('웹캠이 붙는다', (await page.locator('#status').textContent())?.includes('ONLINE') === true,
   (await page.locator('#status').textContent()) ?? '');
@@ -59,9 +61,20 @@ check('그리기 루프가 돈다', fps > 0, `${fps} fps`);
 
 for (const n of [1, 2]) {
   await page.click('[data-cmd="스캔해"]');
-  await page.waitForTimeout(4600);
+  await page.waitForTimeout(5200);
   const scans = Number((await page.locator('#statScans').textContent()) ?? '0');
   check(`스캔 ${n}번째가 카드로 남는다`, scans === n, `scans=${scans}`);
+}
+
+for (const [label, command, check2] of [
+  ['장비를 몸에 맞춰 입는다', '드론 띄워줘', '#wearing'],
+  ['잡담에 대답한다', '지금 몇시야', '#toast'],
+]) {
+  await page.fill('#say', command);
+  await page.press('#say', 'Enter');
+  await page.waitForTimeout(1200);
+  const text = (await page.locator(check2).textContent()) ?? '';
+  check(label, text.trim().length > 0, text.trim().slice(0, 40));
 }
 
 await page.click('[data-cmd="이제 합쳐보자"]');

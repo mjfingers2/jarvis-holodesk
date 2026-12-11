@@ -32,7 +32,11 @@ export function stopCamera(video: HTMLVideoElement): void {
   video.srcObject = null;
 }
 
-/** 지금 화면 한 장을 픽셀로 가져온다. 거울 반전은 하지 않는다 (좌표 계산을 단순하게). */
+/**
+ * 지금 화면 한 장을 픽셀로 가져온다.
+ * 화면에 보이는 것과 같도록 좌우를 뒤집어서 준다 — 그래야 스캔한 사진과 3D 가
+ * 사용자가 눈으로 본 방향과 같아진다.
+ */
 export function grabFrame(camera: Camera, scale = 0.5): ImageData {
   const width = Math.max(1, Math.round(camera.width * scale));
   const height = Math.max(1, Math.round(camera.height * scale));
@@ -41,6 +45,8 @@ export function grabFrame(camera: Camera, scale = 0.5): ImageData {
   canvas.height = height;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('캔버스를 못 만들었어요');
+  ctx.translate(width, 0);
+  ctx.scale(-1, 1);
   ctx.drawImage(camera.video, 0, 0, width, height);
   return ctx.getImageData(0, 0, width, height);
 }

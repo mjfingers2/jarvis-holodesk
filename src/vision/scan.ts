@@ -1,34 +1,60 @@
 /**
- * 웹캠 사진 한 장을 "오려 낸 그림 + 3D 덩어리" 로 바꾼다.
- * 밖에서 쓰는 것: scanObject 하나.
+ * 웹캠 사진 한 장을 "오려 낸 그림 + 색까지 입힌 3D 덩어리" 로 바꾼다.
+ * 밖에서 쓰는 것: scanObject, addSideView 두 개.
  */
 
-import { extractObject, type Cutout } from '../core/silhouette';
+import { extractObject, type Cutout, type Profile } from '../core/silhouette';
 import { revolve } from '../core/mesh';
 import type { Mesh } from '../core/mesh';
 
 export interface ScanResult {
   readonly cutout: Cutout;
-  /** 카드에 띄울 오려 낸 그림 */
-  readonly thumbnail: string;
+  /** 3D 에 입히고 카드에도 띄우는, 오려 낸 사진 (data URL) */
+  readonly texture: string;
+  /** 같은 사진의 PNG 알맹이 — .glb 안에 그대로 넣는다 */
+  readonly texturePng: Uint8Array;
   readonly mesh: Mesh;
+  /** 앞모습. 나중에 옆모습을 더할 때 쓴다 */
+  readonly profile: Profile;
+  /** 옆모습을 한 번 더 찍었는지 */
+  readonly hasSide: boolean;
 }
+
+/** 세로로 긴 조각까지 살리려면 줄을 넉넉히 나눠야 한다 */
+const SEGMENTS = 64;
 
 /**
  * @param frame 물건을 들고 찍은 사진
  * @param background 물건을 놓기 전에 찍어 둔 사진
  */
 export function scanObject(frame: ImageData, background: ImageData): ScanResult | null {
-  const cutout = extractObject(frame, background);
+  const cutout = extractObject(frame, background, { rows: 96 });
   if (!cutout) return null;
+
+  const dataUrl = cutPhoto(frame, cutout);
   return {
     cutout,
-    thumbnail: toThumbnail(frame, cutout),
-    mesh: revolve(cutout.profile, 56),
+    texture: dataUrl,
+    texturePng: decodeDataUrl(dataUrl),
+    mesh: revolve(cutout.profile, SEGMENTS),
+    profile: cutout.profile,
+    hasSide: false,
   };
 }
 
-function toThumbnail(frame: ImageData, cutout: Cutout): string {
+/** 같은 물건을 옆에서 한 번 더 찍어 앞뒤 두께를 살린다. */
+export function addSideView(scan: ScanResult, frame: ImageData, background: ImageData): ScanResult | null {
+  const side = extractObject(frame, background, { rows: 96 });
+  if (!side) return null;
+  return {
+    ...scan,
+    mesh: revolve(scan.profile, SEGMENTS, side.profile),
+    hasSide: true,
+  };
+}
+
+/** 마스크 밖을 투명하게 지운 사진 한 장을 만든다. */
+function cutPhoto(frame: ImageData, cutout: Cutout): string {
   const { box, width } = cutout;
   const w = box.x1 - box.x0 + 1;
   const h = box.y1 - box.y0 + 1;
@@ -51,14 +77,15 @@ function toThumbnail(frame: ImageData, cutout: Cutout): string {
     }
   }
   ctx.putImageData(out, 0, 0);
-  // 웹캠은 거울이 아니므로, 카드에서는 좌우를 뒤집어 눈에 보이던 대로 보여 준다.
-  const mirrored = document.createElement('canvas');
-  mirrored.width = w;
-  mirrored.height = h;
-  const mctx = mirrored.getContext('2d');
-  if (!mctx) return canvas.toDataURL('image/png');
-  mctx.translate(w, 0);
-  mctx.scale(-1, 1);
-  mctx.drawImage(canvas, 0, 0);
-  return mirrored.toDataURL('image/png');
+  return canvas.toDataURL('image/png');
+}
+
+/** data:image/png;base64,... 를 파일 알맹이로 되돌린다 */
+function decodeDataUrl(dataUrl: string): Uint8Array {
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) return new Uint8Array(0);
+  const binary = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }

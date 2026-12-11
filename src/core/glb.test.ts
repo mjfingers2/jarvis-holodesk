@@ -3,7 +3,11 @@ import { toGLB } from './glb';
 import { revolve } from './mesh';
 import type { Profile } from './silhouette';
 
-const profile: Profile = { radii: new Float32Array([0.2, 0.5, 0.5, 0.3]), aspect: 1.5 };
+const profile: Profile = {
+  radii: new Float32Array([0.2, 0.5, 0.5, 0.3]),
+  centers: new Float32Array(4),
+  aspect: 1.5,
+};
 
 function readGLB(buffer: ArrayBuffer): { magic: number; version: number; json: Record<string, unknown> } {
   const view = new DataView(buffer);
@@ -44,7 +48,12 @@ describe('toGLB', () => {
   });
 
   it('빈 덩어리도 파일은 만들어진다', () => {
-    const empty = { positions: new Float32Array(0), normals: new Float32Array(0), indices: new Uint32Array(0) };
+    const empty = {
+      positions: new Float32Array(0),
+      normals: new Float32Array(0),
+      uvs: new Float32Array(0),
+      indices: new Uint32Array(0),
+    };
     expect(toGLB(empty, 'empty').byteLength % 4).toBe(0);
   });
 });

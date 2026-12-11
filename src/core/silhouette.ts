@@ -18,10 +18,12 @@ export interface Box {
   readonly y1: number;
 }
 
-/** 위에서 아래로 훑은 "각 줄의 반지름". 3D 로 만들 때 쓴다. */
+/** 위에서 아래로 훑은 "각 줄의 반지름과 가운데". 3D 로 만들 때 쓴다. */
 export interface Profile {
   /** 0~0.5 (물건 가로 폭을 1 로 봤을 때) */
   readonly radii: Float32Array;
+  /** 그 줄의 가운데가 상자 한가운데서 얼마나 치우쳤는지 (-0.5~0.5). 기울어진 물건을 살린다 */
+  readonly centers: Float32Array;
   /** 세로 ÷ 가로 */
   readonly aspect: number;
 }
@@ -86,8 +88,9 @@ export function extractObject(
     changed[i] = 1;
   }
 
-  const mask = largestBlob(changed, width, height);
-  if (mask === null) return null;
+  const blob = largestBlob(changed, width, height);
+  if (blob === null) return null;
+  const mask = fillHoles(blob, width, height);
 
   let pixels = 0;
   let x0 = width;
@@ -153,11 +156,49 @@ function largestBlob(changed: Uint8Array, width: number, height: number): Uint8A
   return mask;
 }
 
-/** 줄마다 가장 왼쪽·오른쪽 점을 찾아 반지름으로 바꾼다. */
+/**
+ * 물건 안쪽에 생긴 구멍(반사·어두운 무늬 때문에 안 잡힌 점)을 메운다.
+ * 테두리에서 바깥쪽으로 번져 들어가 닿지 못한 빈칸이 곧 구멍이다.
+ */
+function fillHoles(mask: Uint8Array, width: number, height: number): Uint8Array {
+  const outside = new Uint8Array(mask.length);
+  const stack: number[] = [];
+
+  const push = (i: number): void => {
+    if (mask[i] === 0 && outside[i] === 0) {
+      outside[i] = 1;
+      stack.push(i);
+    }
+  };
+  for (let x = 0; x < width; x++) {
+    push(x);
+    push((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y++) {
+    push(y * width);
+    push(y * width + width - 1);
+  }
+  while (stack.length > 0) {
+    const i = stack.pop() as number;
+    const x = i % width;
+    const y = (i - x) / width;
+    if (x > 0) push(i - 1);
+    if (x < width - 1) push(i + 1);
+    if (y > 0) push(i - width);
+    if (y < height - 1) push(i + width);
+  }
+
+  const filled = new Uint8Array(mask.length);
+  for (let i = 0; i < mask.length; i++) filled[i] = mask[i] === 1 || outside[i] === 0 ? 1 : 0;
+  return filled;
+}
+
+/** 줄마다 가장 왼쪽·오른쪽 점을 찾아 반지름과 가운데로 바꾼다. */
 function toProfile(mask: Uint8Array, width: number, box: Box, rows: number): Profile {
   const boxWidth = Math.max(1, box.x1 - box.x0 + 1);
   const boxHeight = Math.max(1, box.y1 - box.y0 + 1);
   const radii = new Float32Array(rows);
+  const centers = new Float32Array(rows);
 
   for (let r = 0; r < rows; r++) {
     const yStart = box.y0 + Math.floor((r * boxHeight) / rows);
@@ -171,8 +212,14 @@ function toProfile(mask: Uint8Array, width: number, box: Box, rows: number): Pro
         if (x > right) right = x;
       }
     }
-    radii[r] = right < left ? 0 : (right - left + 1) / 2 / boxWidth;
+    if (right < left) {
+      radii[r] = 0;
+      centers[r] = 0;
+      continue;
+    }
+    radii[r] = (right - left + 1) / 2 / boxWidth;
+    centers[r] = (left + right + 1) / 2 / boxWidth - (box.x0 + boxWidth / 2) / boxWidth;
   }
 
-  return { radii, aspect: boxHeight / boxWidth };
+  return { radii, centers, aspect: boxHeight / boxWidth };
 }

@@ -7,24 +7,37 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const wasmFrom = resolve(root, 'node_modules/@mediapipe/tasks-vision/wasm');
 const wasmTo = resolve(root, 'public/mediapipe/wasm');
-const modelTo = resolve(root, 'public/mediapipe/hand_landmarker.task');
-const MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const MODELS = [
+  {
+    file: resolve(root, 'public/mediapipe/hand_landmarker.task'),
+    url: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+    name: '손 모델',
+  },
+  {
+    file: resolve(root, 'public/mediapipe/face_landmarker.task'),
+    url: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+    name: '얼굴 모델',
+  },
+];
 
 await mkdir(dirname(wasmTo), { recursive: true });
 await cp(wasmFrom, wasmTo, { recursive: true });
 console.log('wasm 복사 완료');
 
-try {
-  await access(modelTo);
-  console.log('손 모델 이미 있음');
-} catch {
+for (const model of MODELS) {
   try {
-    const res = await fetch(MODEL_URL);
+    await access(model.file);
+    console.log(`${model.name} 이미 있음`);
+    continue;
+  } catch {
+    /* 없으면 아래에서 받는다 */
+  }
+  try {
+    const res = await fetch(model.url);
     if (!res.ok) throw new Error(String(res.status));
-    await writeFile(modelTo, Buffer.from(await res.arrayBuffer()));
-    console.log('손 모델 내려받음');
+    await writeFile(model.file, Buffer.from(await res.arrayBuffer()));
+    console.log(`${model.name} 내려받음`);
   } catch (err) {
-    console.log('손 모델 내려받기 실패 — 실행할 때 CDN 에서 받습니다:', String(err));
+    console.log(`${model.name} 내려받기 실패 — 실행할 때 CDN 에서 받습니다:`, String(err));
   }
 }

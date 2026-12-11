@@ -3,7 +3,7 @@ import { meshBounds, revolve, stackMeshes } from './mesh';
 import type { Profile } from './silhouette';
 
 function cylinder(rows = 8, radius = 0.5, aspect = 2): Profile {
-  return { radii: new Float32Array(rows).fill(radius), aspect };
+  return { radii: new Float32Array(rows).fill(radius), centers: new Float32Array(rows), aspect };
 }
 
 describe('revolve', () => {
@@ -24,8 +24,40 @@ describe('revolve', () => {
     expect(mesh.normals[i] ?? 0).toBeGreaterThan(0.8);
   });
 
+  it('사진을 감을 uv 가 점마다 하나씩 나온다', () => {
+    const mesh = revolve(cylinder(8, 0.5, 2), 32);
+    expect(mesh.uvs.length).toBe((mesh.positions.length / 3) * 2);
+    for (const uv of mesh.uvs) {
+      expect(uv).toBeGreaterThanOrEqual(0);
+      expect(uv).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('줄마다 가운데가 치우쳐 있으면 그만큼 기울어진다', () => {
+    const leaning: Profile = {
+      radii: new Float32Array([0.2, 0.2, 0.2, 0.2]),
+      centers: new Float32Array([0.25, 0.1, -0.1, -0.25]),
+      aspect: 2,
+    };
+    const mesh = revolve(leaning, 16);
+    // 맨 윗줄은 오른쪽, 맨 아랫줄은 왼쪽으로 치우쳐 있어야 한다
+    const topX = mesh.positions[0] ?? 0;
+    const bottomX = mesh.positions[3 * 16 * 3] ?? 0;
+    expect(topX).toBeGreaterThan(bottomX);
+  });
+
+  it('옆모습을 같이 주면 앞뒤 두께가 그 모습대로 얇아진다', () => {
+    const front = cylinder(8, 0.5, 2);
+    // 키는 같고 폭은 절반인 옆모습 → aspect 가 2배
+    const side = cylinder(8, 0.5, 4);
+    const round = meshBounds(revolve(front, 32));
+    const flat = meshBounds(revolve(front, 32, side));
+    expect(flat.max[0] - flat.min[0]).toBeCloseTo(round.max[0] - round.min[0], 5);
+    expect(flat.max[2] - flat.min[2]).toBeCloseTo((round.max[2] - round.min[2]) / 2, 1);
+  });
+
   it('줄이 모자라거나 면이 너무 적으면 빈 덩어리', () => {
-    expect(revolve({ radii: new Float32Array(1), aspect: 1 }).positions.length).toBe(0);
+    expect(revolve({ radii: new Float32Array(1), centers: new Float32Array(1), aspect: 1 }).positions.length).toBe(0);
     expect(revolve(cylinder(8), 2).positions.length).toBe(0);
   });
 });
@@ -46,7 +78,7 @@ describe('stackMeshes', () => {
 
   it('빈 덩어리를 올려도 터지지 않는다', () => {
     const bottom = revolve(cylinder(8, 0.5, 2), 16);
-    const empty = revolve({ radii: new Float32Array(1), aspect: 1 });
+    const empty = revolve({ radii: new Float32Array(1), centers: new Float32Array(1), aspect: 1 });
     const merged = stackMeshes(bottom, empty);
     expect(merged.positions.length).toBe(bottom.positions.length);
   });

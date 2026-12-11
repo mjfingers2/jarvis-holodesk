@@ -1,29 +1,57 @@
 /**
  * 홀로데스크를 조립하는 곳. 규칙 계산은 전부 core/ 안에 있고,
- * 여기서는 웹캠·화면·소리 같은 "바깥 세상"만 연결한다.
+ * 여기서는 웹캠·화면·소리 같은 "바깥 세상" 만 연결한다.
  */
 
 import './style.css';
-import { parseCommand, replyFor, type Intent } from './core/command';
+import { replyFor, WHEEL_ITEMS, type Intent } from './core/command';
+import { react } from './core/brain';
+import { greet, idleRemark, type Mood } from './core/banter';
+import { fitGear, type FaceBox, type Gear } from './core/gear';
 import { addItem, applyPinch, createDesk, type Desk } from './core/desk';
 import { readPinch, type HandPoint, type PinchState } from './core/pinch';
-import { stackMeshes, type Mesh } from './core/mesh';
+import { readTwoHands, twoHandDelta, type TwoHandState } from './core/gesture';
+import {
+  createTransform,
+  dragTransform,
+  scaleTransform,
+  stepTransform,
+  type Transform,
+} from './core/transform';
+import { aimWheel, noWheel, openWheel, pickWheel, type Wheel } from './core/wheel';
+import { measure, type Size } from './core/measure';
+import { measureBody, MATERIALS, type Body } from './core/volume';
+import { measureMotion, sampleHand, type HandSample, type Motion } from './core/telemetry';
+import { readLight, type Light } from './core/imagestats';
+import { bakeParts, stackPlan, type Part } from './core/mesh';
 import { toGLB } from './core/glb';
 import { makeProduct } from './core/product';
 import { grabFrame, startCamera, stopCamera, type Camera } from './vision/camera';
 import { createHandReader, type HandReader } from './vision/hands';
-import { scanObject, type ScanResult } from './vision/scan';
-import { createStage, type Stage } from './render/stage';
+import { addSideView, scanObject, type ScanResult } from './vision/scan';
+import { createFaceReader, type FaceReader } from './vision/face';
+import { grabScreen } from './vision/screen';
+import { createMicMeter, type MicMeter } from './vision/mic';
+import { loadWeather, type Weather } from './weather';
+import { askJarvis, hasKey, setKey } from './ask';
+import { isDesktop, onDesktopVoice, runJob, saveContacts } from './desktopBridge';
+import { createStage, type Stage, type ViewMode, type ViewOptions } from './render/stage';
+import type { GearView } from './render/gearLayer';
 import { drawHud } from './ui/hud';
+import { drawInstruments, type Readout } from './ui/instruments';
 import { createVoice } from './voice';
 
 const CYAN = 0x5fe3ff;
 const GOLD = 0xffc761;
+/** 집은 채로 이만큼 가만히 있으면 둥근 메뉴가 뜬다 (밀리초) */
+const WHEEL_HOLD_MS = 600;
+/** 그 사이 손이 이보다 많이 움직이면 메뉴 대신 돌리기로 본다 */
+const WHEEL_STILL = 0.035;
 
 interface Scan {
   readonly id: string;
   label: string;
-  readonly result: ScanResult;
+  result: ScanResult;
 }
 
 function el<T extends HTMLElement>(id: string): T {
@@ -41,6 +69,16 @@ const clock = el('clock');
 const statHands = el('statHands');
 const statScans = el('statScans');
 const statFps = el('statFps');
+const statMode = el('statMode');
+const statSize = el('statSize');
+const refInput = el<HTMLInputElement>('refmm');
+const wearingLabel = el('wearing');
+const keyForm = el<HTMLFormElement>('keyForm');
+const keyInput = el<HTMLInputElement>('key');
+const keyState = el('keyState');
+const contactsInput = el<HTMLTextAreaElement>('contacts');
+const materialSelect = el<HTMLSelectElement>('material');
+const sweep = el('sweep');
 const video = el<HTMLVideoElement>('cam');
 const overlay = el<HTMLCanvasElement>('overlay');
 const threeCanvas = el<HTMLCanvasElement>('three');
@@ -55,32 +93,102 @@ const voice = createVoice();
 
 let camera: Camera | null = null;
 let hands: HandReader | null = null;
+let faces: FaceReader | null = null;
+let face: FaceBox | null = null;
+/** 지금 착용 중인 장비들 */
+const worn = new Map<string, Gear>();
+let lastHeardAt = performance.now();
+let thinking = false;
+let mic: MicMeter | null = null;
+let weather: Weather | null = null;
+let lastSample: HandSample | null = null;
+let motion: Motion = measureMotion(null, null, 0);
+let light: Light = readLight({ data: new Uint8ClampedArray(0), width: 0, height: 0 });
+let body: Body | null = null;
+let lightTick = 0;
+/** 얼굴은 매 프레임 찾을 만큼 급하지 않다. 0.1초마다면 충분하고 훨씬 가볍다. */
+let faceCheckedAt = 0;
 let stage: Stage | null = null;
 let desk: Desk = createDesk(6);
 let background: ImageData | null = null;
 const scans: Scan[] = [];
-let currentMesh: Mesh | null = null;
+let currentParts: readonly Part[] | null = null;
 let currentName = '스캔 모델';
+let currentColor = CYAN;
+
+let transform: Transform = createTransform();
+let view: ViewOptions = { mode: 'solid', explode: 0, clip: null };
+let wheel: Wheel = noWheel();
+let sectionOn = false;
+let measured: Size | null = null;
+
 let pinch: PinchState | null = null;
+/** 손 추적이 없을 때 쓰는 마우스 커서 */
+let mousePinch: PinchState | null = null;
+/** 둥근 메뉴를 집어서 열었나 (말로 열었으면 손을 떼도 안 닫힌다) */
+let wheelFromPinch = false;
 let wasPinching = false;
-let spinFrom: { x: number; y: number } | null = null;
+let wasPinchingB = false;
+let twoHandBefore: TwoHandState = readTwoHands(null, null);
+let dragFrom: { x: number; y: number } | null = null;
+let holdAt = 0;
+let holdFrom = { x: 0, y: 0 };
 let countdown: number | null = null;
 let countdownTimer: number | null = null;
 let frameId = 0;
 let toastTimer = 0;
+let lastFrameAt = 0;
 
 /* ───────── 부팅 ───────── */
 
-const BOOT_LINES = [
-  '전원 확인',
-  '손 추적 모듈 연결',
-  '음성 인식 준비',
-  '홀로데스크 준비 완료',
-];
+const BOOT_LINES = ['전원 확인', '손 추적 모듈 연결', '음성 인식 준비', '홀로데스크 준비 완료'];
 
 bootStart.addEventListener('click', () => {
   void runBoot();
 });
+
+/** 화면을 한 번 쓸고 지나가는 빛. 깨어날 때마다 돈다. */
+function playSweep(): void {
+  sweep.classList.remove('run');
+  void sweep.offsetWidth; // 애니메이션을 처음부터 다시 돌리려면 한 번 읽어야 한다
+  sweep.classList.add('run');
+  chirp();
+}
+
+/** 짧은 신호음. 영화에서 장비가 켜질 때 나는 소리 느낌. */
+function chirp(): void {
+  try {
+    const audio = new AudioContext();
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, audio.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(2200, audio.currentTime + 0.18);
+    gain.gain.setValueAtTime(0.0001, audio.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.09, audio.currentTime + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.42);
+    osc.connect(gain).connect(audio.destination);
+    osc.start();
+    osc.stop(audio.currentTime + 0.45);
+    window.setTimeout(() => void audio.close(), 700);
+  } catch {
+    /* 소리를 못 내도 화면은 돈다 */
+  }
+}
+
+// 맥 앱: 어디서든 "자비스" 하면 창이 앞으로 나오고 화면이 쓸려 바뀐다.
+onDesktopVoice(
+  (said) => {
+    playSweep();
+    if (!camera) void runBoot();
+    else speak(greet(moodNow(), Math.random()));
+    const rest = said.replace(/자비스|쟈비스|자비쓰|jarvis/gi, '').trim();
+    if (rest.length > 1) window.setTimeout(() => onHeard(rest), 900);
+  },
+  (said) => {
+    if (camera) onHeard(said);
+  },
+);
 
 async function runBoot(): Promise<void> {
   bootStart.disabled = true;
@@ -89,7 +197,7 @@ async function runBoot(): Promise<void> {
     bootLine.textContent = line;
     await wait(420);
   }
-  say('wake');
+  speak(greet(moodNow(), Math.random()));
   await openHolodesk();
 }
 
@@ -100,6 +208,7 @@ function wait(ms: number): Promise<void> {
 /* ───────── 켜기 / 끄기 ───────── */
 
 async function openHolodesk(): Promise<void> {
+  playSweep();
   boot.classList.add('gone');
   hud.hidden = false;
   statusLabel.textContent = 'HOLODESK · BOOTING';
@@ -118,14 +227,28 @@ async function openHolodesk(): Promise<void> {
     hands = reader;
     showToast(reader ? '손 추적 준비됐어요' : '손 추적을 못 켰어요. 마우스로 집어서 옮기세요.');
   });
+  void createFaceReader().then((reader) => {
+    faces = reader;
+  });
+  void createMicMeter().then((meter) => {
+    mic = meter;
+  });
+  void loadWeather().then((report) => {
+    weather = report;
+  });
 
   stage = createStage(threeCanvas);
+  stage.setView(view);
   resize();
   window.addEventListener('resize', resize);
-  overlay.parentElement?.addEventListener('pointermove', onPointer);
-  overlay.parentElement?.addEventListener('pointerdown', onPointer);
-  overlay.parentElement?.addEventListener('pointerup', onPointer);
+  const parent = overlay.parentElement;
+  parent?.addEventListener('pointermove', onPointer);
+  parent?.addEventListener('pointerdown', onPointer);
+  parent?.addEventListener('pointerup', onPointer);
 
+  if (!isDesktop()) {
+    contactsInput.placeholder = '앱에서만 전화를 걸 수 있어요\n민수=01012345678';
+  }
   if (voice.supported) {
     voice.listen(onHeard);
     heard.textContent = '듣고 있어요…';
@@ -139,7 +262,8 @@ async function openHolodesk(): Promise<void> {
 
   await wait(700);
   captureBackground();
-  loop(performance.now());
+  lastFrameAt = performance.now();
+  loop(lastFrameAt);
 }
 
 function closeHolodesk(): void {
@@ -147,6 +271,9 @@ function closeHolodesk(): void {
   window.removeEventListener('resize', resize);
   if (camera) stopCamera(video);
   hands?.close();
+  faces?.close();
+  mic?.close();
+  mic = null;
   stage?.dispose();
   voice.stop();
   camera = null;
@@ -170,21 +297,48 @@ let frames = 0;
 function loop(now: number): void {
   frameId = requestAnimationFrame(loop);
   if (!camera) return;
+  const dt = Math.min(0.1, (now - lastFrameAt) / 1000);
+  lastFrameAt = now;
 
   const raw = hands?.read(video, now) ?? [];
   // 화면은 거울이라 좌우를 뒤집어야 손이 보이는 자리와 맞는다.
   const mirrored = raw.map((hand) => hand.map((p) => ({ x: 1 - p.x, y: p.y, z: p.z }) as HandPoint));
 
-  const first = mirrored[0];
-  if (first) {
-    pinch = readPinch(first, wasPinching);
-    wasPinching = pinch.pinching;
-    applyHand(pinch);
-  } else if (pinch && !spinFrom) {
-    pinch = null;
-    wasPinching = false;
-    desk = applyPinch(desk, { pinching: false, x: 0, y: 0, strength: 0 });
+  const handA = mirrored[0];
+  const handB = mirrored[1];
+  const pinchA = handA ? readPinch(handA, wasPinching) : mousePinch;
+  const pinchB = handB ? readPinch(handB, wasPinchingB) : null;
+  wasPinching = pinchA?.pinching ?? false;
+  wasPinchingB = pinchB?.pinching ?? false;
+  pinch = pinchA;
+
+  const twoHand = readTwoHands(pinchA, pinchB);
+  if (wheel.open && !wheelFromPinch) {
+    aimAndPick(pinchA);
+  } else if (twoHand.active) {
+    const delta = twoHandDelta(twoHandBefore, twoHand);
+    transform = scaleTransform(transform, delta.scale);
+    transform = dragTransform(transform, delta.twist, 0, dt);
+    releaseSingleHand();
+  } else if (pinchA) {
+    applyOneHand(pinchA, now, dt);
+  } else {
+    releaseSingleHand();
   }
+  twoHandBefore = twoHand;
+
+  if (sectionOn && pinchA) view = { ...view, clip: clamp01(1 - pinchA.y) };
+
+  if (faces && now - faceCheckedAt > 100) {
+    faceCheckedAt = now;
+    face = faces.read(video, now);
+  }
+  stage?.showGear(gearViews(handA ?? null));
+
+  const idle = !twoHand.active && !(pinchA?.pinching ?? false);
+  transform = stepTransform(transform, dt, idle && !wheel.open);
+  stage?.apply(transform);
+  stage?.setView(view);
 
   drawHud(overlay.getContext('2d') as CanvasRenderingContext2D, {
     width: overlay.width,
@@ -193,6 +347,25 @@ function loop(now: number): void {
     pinch,
     desk,
     countdown,
+    wheel: wheel.open ? wheel : null,
+    wheelItems: WHEEL_ITEMS,
+    sizeLabel: measured?.label ?? null,
+    cut: view.clip,
+    video,
+  });
+
+  // 손 움직임·밝기는 매 프레임, 밝기는 조금 띄엄띄엄 (비싸서)
+  const sample = sampleHand(handA ?? null, pinchA);
+  motion = measureMotion(lastSample, sample, dt, motion.speedCmS);
+  lastSample = sample;
+  if (camera && ++lightTick % 20 === 0) light = readLight(grabFrame(camera, 0.18));
+
+  drawInstruments(overlay.getContext('2d') as CanvasRenderingContext2D, {
+    width: overlay.width,
+    height: overlay.height,
+    left: leftReadouts(),
+    right: rightReadouts(mirrored.length),
+    bottom: bottomReadouts(),
   });
 
   statHands.textContent = String(mirrored.length);
@@ -205,33 +378,117 @@ function loop(now: number): void {
   clock.textContent = new Date().toLocaleTimeString('ko-KR', { hour12: false });
 }
 
-/** 집고 있으면 칸을 옮기고, 빈 곳을 집었으면 3D 를 돌린다. */
-function applyHand(state: PinchState): void {
+function leftReadouts(): readonly Readout[] {
+  return [
+    { label: 'SPEED', value: motion.visible ? `${motion.speedCmS.toFixed(0)} cm/s` : '—', fill: motion.speedCmS / 250 },
+    { label: 'ACCEL', value: motion.visible ? `${motion.accelCmS2.toFixed(0)} cm/s²` : '—' },
+    { label: 'RANGE', value: motion.visible ? `${motion.distanceCm.toFixed(0)} cm` : '—', fill: motion.distanceCm / 120 },
+    { label: 'GRIP', value: motion.visible ? `${motion.grip}%` : '—', fill: motion.grip / 100 },
+  ];
+}
+
+function rightReadouts(handCount: number): readonly Readout[] {
+  const sound = mic?.level() ?? 0;
+  return [
+    { label: 'LIGHT', value: light.brightness > 0 ? `${light.brightness}%` : '—', fill: light.brightness / 100 },
+    { label: 'COLOR TEMP', value: light.kelvin > 0 ? `${light.kelvin} K` : '—' },
+    { label: 'SOUND', value: mic ? `${sound}%` : '—', fill: sound / 100 },
+    { label: 'TRACKED', value: `손 ${handCount} · 얼굴 ${face ? 1 : 0}` },
+  ];
+}
+
+function bottomReadouts(): readonly Readout[] {
+  return [
+    { label: 'SIZE', value: measured?.label ?? '—' },
+    { label: 'MASS', value: body?.label ?? '—' },
+    { label: 'OUTSIDE', value: weather?.label ?? '—' },
+    { label: 'VIEW', value: MODE_LABEL[view.mode] },
+  ];
+}
+
+/** 착용 중인 장비들을 지금 손·얼굴 자리에 맞춘다. */
+function gearViews(hand: readonly HandPoint[] | null): readonly GearView[] {
+  const list: GearView[] = [];
+  for (const gear of worn.values()) {
+    list.push({ id: gear.id, shape: gear.shape, color: gear.color, placement: fitGear(gear, hand, face) });
+  }
+  return list;
+}
+
+/**
+ * 한 손으로 하는 일. 칸을 집었으면 옮기고,
+ * 빈 곳을 집고 가만히 있으면 둥근 메뉴, 움직이면 홀로그램 돌리기.
+ */
+function applyOneHand(state: PinchState, now: number, dt: number): void {
   const before = desk.heldId;
   desk = applyPinch(desk, state);
-
-  if (state.pinching && desk.heldId === null) {
-    if (spinFrom) stage?.spin(state.x - spinFrom.x, state.y - spinFrom.y);
-    spinFrom = { x: state.x, y: state.y };
-  } else {
-    spinFrom = null;
-  }
   if (before === null && desk.heldId !== null) showToast('집었어요');
+  if (desk.heldId !== null) {
+    releaseSingleHand(false);
+    return;
+  }
+
+  if (!state.pinching) {
+    finishPinch();
+    return;
+  }
+
+  if (!dragFrom) {
+    dragFrom = { x: state.x, y: state.y };
+    holdFrom = { x: state.x, y: state.y };
+    holdAt = now;
+    return;
+  }
+
+  const moved = Math.hypot(state.x - holdFrom.x, state.y - holdFrom.y);
+  if (wheel.open) {
+    wheel = aimWheel(wheel, WHEEL_ITEMS, state.x, state.y);
+  } else if (moved < WHEEL_STILL && now - holdAt > WHEEL_HOLD_MS) {
+    wheel = openWheel(holdFrom.x, holdFrom.y);
+    wheelFromPinch = true;
+    voice.say('메뉴');
+  } else if (moved >= WHEEL_STILL) {
+    transform = dragTransform(transform, (state.x - dragFrom.x) * 5, (state.y - dragFrom.y) * 5, dt);
+  }
+  dragFrom = { x: state.x, y: state.y };
+}
+
+/** 말로 연 메뉴: 손을 뻗어 겨누고, 집으면 그걸 고른다. */
+function aimAndPick(state: PinchState | null): void {
+  if (!state) return;
+  wheel = aimWheel(wheel, WHEEL_ITEMS, state.x, state.y);
+  if (!state.pinching) return;
+  const { wheel: next, picked } = pickWheel(wheel);
+  wheel = next;
+  if (picked) run(picked as Intent);
+}
+
+function releaseSingleHand(alsoDesk = true): void {
+  if (alsoDesk && desk.heldId !== null) {
+    desk = applyPinch(desk, { pinching: false, x: 0, y: 0, strength: 0 });
+  }
+  finishPinch();
+}
+
+function finishPinch(): void {
+  dragFrom = null;
+  if (!wheel.open || !wheelFromPinch) return;
+  wheelFromPinch = false;
+  const { wheel: next, picked } = pickWheel(wheel);
+  wheel = next;
+  if (picked) run(picked as Intent);
 }
 
 function onPointer(event: Event): void {
   if (hands) return; // 손 추적이 되면 마우스는 안 쓴다
   const e = event as PointerEvent;
   const rect = overlay.getBoundingClientRect();
-  const state: PinchState = {
+  mousePinch = {
     x: (e.clientX - rect.left) / rect.width,
     y: (e.clientY - rect.top) / rect.height,
     pinching: e.buttons === 1,
     strength: e.buttons === 1 ? 1 : 0,
   };
-  pinch = state;
-  wasPinching = state.pinching;
-  applyHand(state);
 }
 
 function resize(): void {
@@ -242,11 +499,88 @@ function resize(): void {
   stage?.resize();
 }
 
+function clamp01(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
 /* ───────── 명령 ───────── */
+
+function moodNow(): Mood {
+  const now = new Date();
+  return {
+    hour: now.getHours(),
+    minute: now.getMinutes(),
+    dateLabel: now.toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' }),
+    scans: scans.length,
+    wearing: [...worn.values()].map((gear) => gear.name),
+    idleSeconds: (performance.now() - lastHeardAt) / 1000,
+  };
+}
 
 function onHeard(said: string): void {
   heard.textContent = `들었어요: “${said.trim()}”`;
-  run(parseCommand(said));
+  lastHeardAt = performance.now();
+  const reaction = react(said, moodNow(), Math.random());
+
+  switch (reaction.kind) {
+    case 'none':
+      return;
+    case 'command':
+      run(reaction.intent);
+      return;
+    case 'gear':
+      wearGear(reaction.gear, reaction.off);
+      return;
+    case 'say':
+      speak(reaction.line);
+      return;
+    case 'system':
+      void runJob(reaction.job).then(speak);
+      return;
+    case 'ask':
+      void askAndSpeak(reaction.question, said.includes('화면'));
+      return;
+  }
+}
+
+/** 장비를 입히거나 벗긴다. */
+function wearGear(gear: Gear, off: boolean): void {
+  if (off) {
+    worn.delete(gear.id);
+    speak(`${gear.name} 벗겨 드렸습니다.`);
+  } else {
+    worn.set(gear.id, gear);
+    const where =
+      gear.anchor === 'space' ? '옆에 띄워' : gear.anchor === 'head' ? '머리에' : gear.anchor === 'chest' ? '가슴에' : '손에';
+    speak(`${gear.name}, ${where} 맞춰 드렸습니다.`);
+  }
+  stage?.showGear(gearViews(null));
+  wearingLabel.textContent =
+    worn.size === 0
+      ? '아무것도 안 꼈어요. “장갑 껴줘” 해 보세요.'
+      : `착용 중: ${[...worn.values()].map((g) => g.name).join(', ')}`;
+}
+
+/** 모르는 것은 Claude 에게 묻는다. 화면 얘기면 화면을 한 장 찍어 같이 보낸다. */
+async function askAndSpeak(question: string, withScreen: boolean): Promise<void> {
+  if (thinking) return;
+  thinking = true;
+  speak(withScreen ? '화면을 보겠습니다. 공유할 창을 골라 주세요.' : '잠시만요.');
+  try {
+    const shot = withScreen ? await grabScreen() : null;
+    const answer = await askJarvis(question, shot);
+    speak(answer.text);
+    if (answer.source === 'nokey') keyState.textContent = '열쇠를 넣으면 이런 질문에도 답할 수 있어요.';
+  } finally {
+    thinking = false;
+  }
+}
+
+/** 한 마디 말하고 자막도 띄운다. */
+function speak(line: string): void {
+  if (line === '') return;
+  showToast(line);
+  voice.say(line);
 }
 
 sayForm.addEventListener('submit', (event) => {
@@ -264,6 +598,34 @@ el('rebg').addEventListener('click', () => {
   captureBackground();
   showToast('배경을 다시 찍었어요');
 });
+refInput.addEventListener('change', () => {
+  if (measured) runMeasure(false);
+});
+keyForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  setKey(keyInput.value);
+  keyInput.value = '';
+  keyState.textContent = hasKey() ? '열쇠를 넣었어요. 이제 모르는 것도 물어보세요.' : '열쇠를 지웠어요.';
+});
+materialSelect.addEventListener('change', () => {
+  if (measured) runMeasure(false);
+});
+contactsInput.addEventListener('change', () => {
+  const count = saveContacts(contactsInput.value);
+  showToast(count === 0 ? '연락처를 못 읽었어요.' : `연락처 ${count}명 저장했어요.`);
+});
+el('screenRead').addEventListener('click', () => {
+  void askAndSpeak('이 화면에 무슨 대화가 오갔는지 한국어로 짧게 요약해 줘.', true);
+});
+
+// 한참 조용하면 자비스가 먼저 한마디 한다.
+window.setInterval(() => {
+  if (!camera || thinking) return;
+  const line = idleRemark(moodNow(), Math.random());
+  if (line === null) return;
+  lastHeardAt = performance.now();
+  speak(line);
+}, 30000);
 
 function run(intent: Intent): void {
   switch (intent) {
@@ -282,6 +644,10 @@ function run(intent: Intent): void {
     case 'scan':
       startScan();
       return;
+    case 'sidescan':
+      say('sidescan');
+      window.setTimeout(doSideScan, 2200);
+      return;
     case 'merge':
       mergeScans();
       return;
@@ -291,14 +657,48 @@ function run(intent: Intent): void {
     case 'clear':
       clearAll();
       return;
+    case 'solid':
+    case 'wire':
+    case 'blueprint':
+    case 'xray':
+      setMode(intent);
+      return;
+    case 'explode':
+      toggleExplode();
+      return;
+    case 'section':
+      toggleSection();
+      return;
+    case 'measure':
+      runMeasure(true);
+      return;
+    case 'snapshot':
+      takeSnapshot();
+      return;
+    case 'menu':
+      wheel = wheel.open ? pickWheel(wheel).wheel : openWheel(0.5, 0.5);
+      wheelFromPinch = false;
+      if (wheel.open) say('menu');
+      return;
+    case 'spin':
+      transform = transform.spinYaw === 0 ? dragTransform(transform, 0.4, 0, 0.05) : createTransformKeepingScale();
+      say('spin');
+      return;
+    case 'reset':
+      transform = { ...createTransform(), scale: 1 };
+      view = { ...view, clip: null, explode: 0 };
+      sectionOn = false;
+      say('reset');
+      return;
   }
 }
 
+function createTransformKeepingScale(): Transform {
+  return { ...createTransform(), yaw: transform.yaw, pitch: transform.pitch, scale: transform.scale };
+}
+
 function say(intent: Intent): void {
-  const line = replyFor(intent);
-  if (line === '') return;
-  showToast(line);
-  voice.say(line);
+  speak(replyFor(intent));
 }
 
 function showToast(text: string): void {
@@ -308,6 +708,82 @@ function showToast(text: string): void {
   toastTimer = window.setTimeout(() => {
     toast.hidden = true;
   }, 2600);
+}
+
+/* ───────── 보기 방식 ───────── */
+
+const MODE_LABEL: Record<ViewMode, string> = {
+  solid: '채움',
+  wire: '뼈대',
+  blueprint: '설계도',
+  xray: '투시',
+};
+
+function setMode(mode: ViewMode): void {
+  view = { ...view, mode };
+  statMode.textContent = MODE_LABEL[mode];
+  say(mode);
+}
+
+function toggleExplode(): void {
+  const on = view.explode === 0;
+  view = { ...view, explode: on ? 0.9 : 0 };
+  if (on) say('explode');
+  else showToast('다시 합쳤어요');
+}
+
+function toggleSection(): void {
+  sectionOn = !sectionOn;
+  view = { ...view, clip: sectionOn ? 0.5 : null };
+  if (sectionOn) say('section');
+  else showToast('자르기 그만');
+}
+
+function runMeasure(announce: boolean): void {
+  if (!stage || !currentParts) {
+    showToast('먼저 스캔해 주세요.');
+    return;
+  }
+  const reference = Number(refInput.value);
+  const widthMm = Number.isFinite(reference) && reference > 0 ? reference : 95;
+  measured = measure(stage.measure(), widthMm);
+  statSize.textContent = measured.label;
+
+  const density = MATERIALS.find((m) => m.id === materialSelect.value)?.density ?? 0.95;
+  body = measureBody(bakeParts(currentParts), widthMm, density);
+  if (announce) {
+    showToast(measured.label);
+    voice.say(`가로 ${measured.widthMm}, 세로 ${measured.heightMm} 밀리미터입니다.`);
+  }
+}
+
+function takeSnapshot(): void {
+  if (!camera) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = overlay.width;
+  canvas.height = overlay.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  // 화면에 보이는 대로: 거울로 뒤집은 웹캠 → 홀로그램 → 그 위의 층
+  ctx.save();
+  ctx.translate(canvas.width, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  ctx.restore();
+  ctx.drawImage(threeCanvas, 0, 0, canvas.width, canvas.height);
+  ctx.drawImage(overlay, 0, 0, canvas.width, canvas.height);
+
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `holodesk-${Date.now()}.png`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }, 'image/png');
+  say('snapshot');
 }
 
 /* ───────── 스캔 ───────── */
@@ -359,11 +835,45 @@ function doScan(): void {
     y: 0.2,
   });
 
-  currentMesh = result.mesh;
-  currentName = scan.label;
-  stage?.show(result.mesh, CYAN);
+  showScan(scan);
   renderCards();
-  showToast(`${scan.label} 스캔 완료 — 점 ${result.mesh.positions.length / 3}개`);
+  showToast(`${scan.label} 스캔 완료 — 색까지 입혔어요. "옆면도" 하면 두께까지 살려요.`);
+}
+
+/** 스캔 하나를 사진까지 입혀서 띄운다. */
+function showScan(scan: Scan): void {
+  showParts(
+    [{ name: scan.label, mesh: scan.result.mesh, offsetY: 0, scale: 1, texture: scan.result.texture }],
+    scan.label,
+    CYAN,
+  );
+}
+
+/** 같은 물건을 옆에서 한 번 더 찍어 앞뒤 두께를 살린다. */
+function doSideScan(): void {
+  const scan = scans[scans.length - 1];
+  if (!camera || !background || !scan) {
+    showToast('먼저 앞에서 한 번 스캔해 주세요.');
+    return;
+  }
+  const better = addSideView(scan.result, grabFrame(camera), background);
+  if (!better) {
+    showToast('옆모습을 못 찾았어요.');
+    return;
+  }
+  scan.result = better;
+  showScan(scan);
+  showToast(`${scan.label} 두께까지 살렸어요.`);
+}
+
+function showParts(parts: readonly Part[], name: string, color: number): void {
+  currentParts = parts;
+  currentName = name;
+  currentColor = color;
+  measured = null;
+  body = null;
+  statSize.textContent = '—';
+  stage?.show(parts, color);
 }
 
 function renderCards(): void {
@@ -378,7 +888,7 @@ function renderCards(): void {
       card.className = 'card';
 
       const img = document.createElement('img');
-      img.src = scan.result.thumbnail;
+      img.src = scan.result.texture;
       img.alt = scan.label;
 
       const body = document.createElement('div');
@@ -395,9 +905,7 @@ function renderCards(): void {
 
       card.append(img, body);
       card.addEventListener('click', () => {
-        currentMesh = scan.result.mesh;
-        currentName = scan.label;
-        stage?.show(scan.result.mesh, CYAN);
+        showScan(scan);
       });
       return card;
     }),
@@ -417,12 +925,12 @@ function mergeScans(): void {
   const top = scans[scans.length - 1];
   if (!bottom || !top) return;
 
-  const merged = stackMeshes(bottom.result.mesh, top.result.mesh, 0.02);
+  const plan = stackPlan(bottom.result.mesh, top.result.mesh, 0.02).map((part, i) => ({
+    ...part,
+    texture: i === 0 ? bottom.result.texture : top.result.texture,
+  }));
   const product = makeProduct(bottom.label, top.label);
-
-  currentMesh = merged;
-  currentName = product.name;
-  stage?.show(merged, GOLD);
+  showParts(plan, product.name, GOLD);
 
   desk = addItem(desk, { id: 'result', label: product.name, kind: 'result', x: 0.82, y: 0.22 });
 
@@ -439,14 +947,22 @@ function mergeScans(): void {
 }
 
 function exportGLB(): void {
-  if (!currentMesh || currentMesh.positions.length === 0) {
+  if (!currentParts || currentParts.length === 0) {
     showToast('먼저 스캔하거나 합쳐 주세요.');
     return;
   }
   say('export');
 
-  const isResult = currentName !== '' && desk.items.some((it) => it.kind === 'result' && it.label === currentName);
-  const glb = toGLB(currentMesh, currentName, isResult ? [0.95, 0.72, 0.28] : [0.37, 0.82, 1]);
+  const mesh = bakeParts(currentParts);
+  const gold = currentColor === GOLD;
+  // 합친 것은 부품마다 사진이 달라서, 첫 부품 사진만 넣는다 (단색보다는 훨씬 가깝다)
+  const photo = scans.find((scan) => scan.result.texture === currentParts?.[0]?.texture)?.result.texturePng;
+  const glb = toGLB(
+    mesh,
+    currentName,
+    gold ? [0.95, 0.72, 0.28] : [0.37, 0.82, 1],
+    photo ? { png: photo } : null,
+  );
   const url = URL.createObjectURL(new Blob([glb], { type: 'model/gltf-binary' }));
   const link = document.createElement('a');
   link.href = url;
@@ -459,8 +975,13 @@ function exportGLB(): void {
 function clearAll(): void {
   scans.length = 0;
   desk = createDesk(6);
-  currentMesh = null;
+  currentParts = null;
   currentName = '스캔 모델';
+  measured = null;
+  statSize.textContent = '—';
+  view = { mode: view.mode, explode: 0, clip: null };
+  sectionOn = false;
+  transform = createTransform();
   stage?.show(null, CYAN);
   renderCards();
   resultBox.innerHTML = '<p class="empty">스캔 2개를 모으면 합칠 수 있어요.</p>';
