@@ -1,0 +1,29 @@
+{
+  "name": "jarvis-holodesk",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && node scripts/pack.mjs",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src",
+    "test": "vitest run",
+    "pack": "node scripts/pack.mjs",
+    "smoke": "node scripts/e2e.mjs",
+    "predev": "node scripts/assets.mjs",
+    "prebuild": "node scripts/assets.mjs"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.3.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "oxlint": "^1.97.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^4.1.12"
+  }
+}

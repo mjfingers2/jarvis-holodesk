@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>J.A.R.V.I.S. 홀로데스크</title>
+    <meta name="description" content="웹캠으로 손을 추적하고, 물건을 스캔해 3D로 만들고, 둘을 합쳐 신제품을 만드는 홀로데스크." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%235fe3ff' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%235fe3ff'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <!-- 부팅 화면 -->
+    <section id="boot">
+      <div class="ring">
+        <span class="ring-a"></span><span class="ring-b"></span><span class="ring-c"></span>
+        <span class="core"></span>
+      </div>
+      <h1>J.A.R.V.I.S.</h1>
+      <p id="bootLine">시작하려면 아래를 누르세요</p>
+      <button id="bootStart" type="button">자비스 깨우기</button>
+      <p class="tiny">웹캠과 마이크를 씁니다. 사진·소리는 어디에도 보내지 않고 이 브라우저 안에서만 씁니다.</p>
+    </section>
+
+    <!-- 홀로데스크 -->
+    <section id="hud" hidden>
+      <header class="topbar">
+        <span class="brand">J.A.R.V.I.S. · HOLODESK</span>
+        <span id="status" class="status">HOLODESK · ONLINE</span>
+        <span id="clock" class="clock">--:--:--</span>
+      </header>
+
+      <aside class="panel left">
+        <div class="gauge">
+          <div class="ring small">
+            <span class="ring-a"></span><span class="ring-b"></span><span class="core"></span>
+          </div>
+          <dl>
+            <div><dt>HANDS</dt><dd id="statHands">0</dd></div>
+            <div><dt>SCANS</dt><dd id="statScans">0</dd></div>
+            <div><dt>FPS</dt><dd id="statFps">0</dd></div>
+          </dl>
+        </div>
+        <h2>할 수 있는 말</h2>
+        <ul class="commands">
+          <li><b>스캔해</b> — 들고 있는 물건을 3D로</li>
+          <li><b>이제 합쳐보자</b> — 두 개를 합쳐 신제품</li>
+          <li><b>블렌더 열어줘</b> — .glb 파일로 내보내기</li>
+          <li><b>지워</b> — 전부 비우기</li>
+          <li><b>홀로데스크 꺼줘</b> — 끄기</li>
+        </ul>
+        <p class="hint">손가락 두 개를 붙이면 <b>집기</b>, 떼면 <b>놓기</b>. 빈손으로 집으면 3D가 돌아갑니다.</p>
+      </aside>
+
+      <main class="stage">
+        <video id="cam" playsinline muted></video>
+        <canvas id="three"></canvas>
+        <canvas id="overlay"></canvas>
+        <div id="toast" class="toast" hidden></div>
+      </main>
+
+      <aside class="panel right">
+        <h2>스캔</h2>
+        <div id="cards" class="cards"><p class="empty">아직 없음. 물건을 들고 “스캔해”.</p></div>
+        <h2>신제품</h2>
+        <div id="result" class="result"><p class="empty">스캔 2개를 모으면 합칠 수 있어요.</p></div>
+      </aside>
+
+      <footer class="dock">
+        <form id="sayForm" autocomplete="off">
+          <input id="say" type="text" placeholder="말 대신 여기에 적어도 돼요 (예: 스캔해)" />
+          <button type="submit">보내기</button>
+        </form>
+        <div class="buttons">
+          <button type="button" data-cmd="스캔해">스캔해</button>
+          <button type="button" data-cmd="이제 합쳐보자">합쳐보자</button>
+          <button type="button" data-cmd="블렌더 열어줘">블렌더로</button>
+          <button type="button" id="rebg">배경 다시 찍기</button>
+          <button type="button" data-cmd="지워">지워</button>
+          <button type="button" data-cmd="홀로데스크 꺼줘">끄기</button>
+        </div>
+        <p id="heard" class="heard"></p>
+      </footer>
+    </section>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

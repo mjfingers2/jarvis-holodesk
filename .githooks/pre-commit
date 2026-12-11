@@ -1,0 +1,29 @@
+#!/bin/sh
+# 커밋 직전 자동 검사 (pre-commit 훅).
+# 타입 검사 → 린트 → 테스트 순서로 돌리고, 하나라도 실패하면 커밋이 멈춘다.
+# 급할 때 건너뛰기: git commit --no-verify
+# 등록 방법(한 번만): git config core.hooksPath .githooks
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+if [ ! -f package.json ]; then
+  # Swift 앱(Mac-duo)처럼 package.json 이 없는 프로젝트는 build.sh 로 확인한다
+  if [ -x ./build.sh ]; then
+    echo "[pre-commit] ./build.sh"
+    ./build.sh
+  fi
+  echo "[pre-commit] 통과"
+  exit 0
+fi
+
+PM=npm
+[ -f pnpm-lock.yaml ] && PM=pnpm
+has() { node -e "process.exit((require('./package.json').scripts||{})['$1'] ? 0 : 1)"; }
+
+for step in typecheck lint test; do
+  if has "$step"; then
+    echo "[pre-commit] $PM run $step"
+    $PM run --silent "$step"
+  fi
+done
+echo "[pre-commit] 전부 통과"

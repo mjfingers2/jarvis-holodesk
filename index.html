@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>J.A.R.V.I.S. 홀로데스크 — 손으로 조작하는 웹 스캐너</title>
+    <meta
+      name="description"
+      content="웹캠으로 손을 추적하고, 들고 있는 물건을 3D로 스캔하고, 두 개를 합쳐 신제품을 만드는 브라우저 홀로데스크. 무료로 내려받아 쓰세요."
+    />
+    <meta property="og:title" content="J.A.R.V.I.S. 홀로데스크" />
+    <meta property="og:description" content="손으로 조작하는 웹 스캐너. 설치 없이 브라우저에서 바로." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%235fe3ff' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%235fe3ff'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/site.css" />
+  </head>
+  <body>
+    <header class="hero">
+      <div class="ring">
+        <span class="ring-a"></span><span class="ring-b"></span><span class="ring-c"></span><span class="core"></span>
+      </div>
+      <p class="eyebrow">OPEN SOURCE · 브라우저에서 바로</p>
+      <h1>J.A.R.V.I.S. 홀로데스크</h1>
+      <p class="lead">
+        웹캠이 <b>손가락을 추적</b>하고, 들고 있는 물건을 <b>오려 내서 3D</b>로 만들고,<br />
+        두 개를 <b>합쳐 신제품</b>을 만들어 <b>블렌더용 .glb</b> 파일로 내보냅니다.
+      </p>
+      <div class="cta">
+        <a class="primary" href="/app/">지금 바로 써보기</a>
+        <a class="secondary" href="/download/jarvis-holodesk.zip" download>내려받기 (.zip)</a>
+      </div>
+      <p class="note">
+        설치할 것 없음 · 로그인 없음 · <b>사진과 목소리는 서버로 보내지 않고 내 브라우저 안에서만</b> 처리합니다.
+      </p>
+    </header>
+
+    <main>
+      <section class="band">
+        <h2>이렇게 씁니다</h2>
+        <ol class="steps">
+          <li><span>1</span><p><b>자비스 깨우기</b>를 누르면 부팅 화면이 지나가고 홀로데스크가 열려요.</p></li>
+          <li><span>2</span><p>물건을 들고 <b>“스캔해”</b> 라고 말하면, 3초 센 뒤 손은 빼고 물건만 오려 냅니다.</p></li>
+          <li><span>3</span><p>오려 낸 옆모습을 한 바퀴 돌려 <b>진짜 3D 덩어리</b>로 만들어요.</p></li>
+          <li><span>4</span><p>두 개를 스캔한 뒤 <b>“이제 합쳐보자”</b> 하면 합친 신제품이 나옵니다.</p></li>
+          <li><span>5</span><p><b>“블렌더 열어줘”</b> 하면 .glb 파일이 내려와요. 블렌더로 끌어다 놓으면 끝.</p></li>
+        </ol>
+        <p class="sub">손가락 두 개를 붙이면 <b>집기</b>, 떼면 <b>놓기</b>. 빈손으로 집고 움직이면 3D가 돌아갑니다.</p>
+      </section>
+
+      <section class="band">
+        <h2>진짜로 돌아가는 것들</h2>
+        <div class="grid">
+          <article>
+            <h3>손 추적</h3>
+            <p>구글 미디어파이프 손 모델이 손가락 점 21개를 찾습니다. 집기는 엄지–검지 거리로 재고, 경계에서 깜빡이지 않게 여닫는 기준을 따로 둡니다.</p>
+          </article>
+          <article>
+            <h3>물건만 오려내기</h3>
+            <p>물건을 놓기 전 배경 사진과 비교해 달라진 곳을 찾고, 살색(손)을 빼고, 가장 큰 덩어리 하나만 남깁니다.</p>
+          </article>
+          <article>
+            <h3>3D 만들기</h3>
+            <p>오려 낸 모양을 줄마다 반지름으로 바꿔 세로축 둘레로 돌립니다(회전체). 법선까지 계산해 매끈하게 보입니다.</p>
+          </article>
+          <article>
+            <h3>블렌더로 내보내기</h3>
+            <p>glTF 2.0 바이너리(.glb)를 직접 써서 내보냅니다. 블렌더·유니티·3D 뷰어가 바로 엽니다.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="band">
+        <h2>내려받아서 직접 돌리기</h2>
+        <p class="sub">Node.js 20 이상이 필요해요.</p>
+        <pre><code>unzip jarvis-holodesk.zip
+cd jarvis-holodesk
+npm install
+npm run dev     # http://localhost:5261</code></pre>
+        <p class="sub">
+          확인용 명령: <code>npm run typecheck</code> · <code>npm test</code> · <code>npm run build</code>
+        </p>
+      </section>
+
+      <section class="band">
+        <h2>알아 둘 것</h2>
+        <ul class="facts">
+          <li><b>크롬</b>에서 가장 잘 됩니다. 음성 인식은 크롬·엣지에서만 되고, 안 되는 브라우저에서는 아래 칸에 명령을 적으면 됩니다.</li>
+          <li>웹캠을 켤 수 있어야 하고, <b>밝은 곳</b>에서 배경과 색이 다른 물건일수록 잘 오려집니다.</li>
+          <li>3D는 <b>회전체</b>로 만듭니다. 컵·병·통처럼 둥근 물건에 잘 맞고, 네모난 물건은 둥글게 나옵니다.</li>
+          <li>영감을 준 영상: 손안대 「자비스와 아이언맨처럼 제품 개발하기」. 그 영상은 연출이 섞여 있어서, 여기서는 브라우저만으로 실제 동작하도록 다시 만들었습니다.</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer>
+      <a class="primary" href="/app/">홀로데스크 열기</a>
+      <a class="secondary" href="/download/jarvis-holodesk.zip" download>소스 내려받기</a>
+      <p>MIT 라이선스 · 마음대로 고쳐 쓰세요</p>
+    </footer>
+  </body>
+</html>
