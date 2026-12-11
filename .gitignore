@@ -3,3 +3,4 @@ dist
 public/download
 .DS_Store
 public/mediapipe
+.vercel
