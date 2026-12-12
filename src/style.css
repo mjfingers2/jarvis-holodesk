@@ -277,6 +277,18 @@ body::before {
 }
 .card img { width: 54px; height: 54px; object-fit: contain; background: rgba(95, 227, 255, 0.07); border-radius: 4px; }
 .card .no { font-family: var(--mono); font-size: 10px; letter-spacing: 0.18em; color: var(--gold); }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.card-actions { display: flex; gap: 4px; }
+.card-btn {
+  padding: 2px 7px;
+  font-size: 10px;
+  line-height: 1.4;
+  border-radius: 999px;
+  color: var(--cyan);
+  background: rgba(10, 32, 48, 0.85);
+  border: 1px solid var(--line);
+}
+.card-btn.del { color: #ff9c9c; border-color: rgba(255, 140, 140, 0.35); }
 .card input {
   width: 100%;
   margin-top: 2px;

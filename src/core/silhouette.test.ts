@@ -83,4 +83,58 @@ describe('extractObject', () => {
     const other: Frame = { data: new Uint8ClampedArray(4), width: 1, height: 1 };
     expect(extractObject(other, background)).toBeNull();
   });
+
+  it('손 뼈대가 주어지면 손만 빼고 주황·살구색 물건은 지우지 않는다', () => {
+    const background = solid(20, 20, 20);
+    const frame = solid(20, 20, 20);
+    // 왼쪽(x=2..8)에 손, 오른쪽(x=20..35)에 살구·주황색 물건
+    paintBox(frame, 2, 15, 8, 45, [210, 145, 115]);
+    paintBox(frame, 20, 18, 35, 44, [235, 145, 70]);
+
+    const fakeHand = Array.from({ length: 21 }, (_, idx) => ({
+      x: 5 / W,
+      y: (16 + idx * 1.3) / H,
+    }));
+
+    const cut = extractObject(frame, background, { rows: 6, hands: [fakeHand] });
+    expect(cut).not.toBeNull();
+    expect(cut?.box).toEqual({ x0: 20, y0: 18, x1: 35, y1: 44 });
+  });
+
+  it('얼굴·몸통보다 손가락 끝에 들린 작은 물건을 우선 고른다', () => {
+    const background = solid(20, 20, 20);
+    const frame = solid(20, 20, 20);
+    // 위쪽 가운데에 얼굴 아래 상체 큰 덩어리(x=15..28, y=28..58)
+    paintBox(frame, 15, 28, 28, 58, [40, 110, 190]);
+    // 왼쪽 위에 손가락 끝 옆의 작은 물건(x=4..10, y=8..20)
+    paintBox(frame, 4, 8, 10, 20, [20, 220, 180]);
+
+    const fakeHand = Array.from({ length: 21 }, (_, idx) => ({
+      x: (idx >= 4 ? 3 : 2) / W,
+      y: (14 + idx * 0.2) / H,
+    }));
+    const fakeFace = { x: 22 / W, y: 18 / H, width: 10 / W, height: 14 / H };
+
+    const cut = extractObject(frame, background, {
+      rows: 4,
+      hands: [fakeHand],
+      face: fakeFace,
+      minArea: 0.002,
+    });
+    expect(cut).not.toBeNull();
+    expect(cut?.box).toEqual({ x0: 4, y0: 8, x1: 10, y1: 20 });
+  });
+
+  it('색 비율이 배경과 같고 밝기만 조금 어두운 그림자는 무시한다', () => {
+    const background = solid(160, 160, 160);
+    const frame = solid(160, 160, 160);
+    // 그림자: 같은 무채색 비율에 밝기만 70% 수준(차이 합 = 144 > 68)
+    paintBox(frame, 5, 10, 15, 30, [112, 112, 112]);
+    // 진짜 물건: 색이 분명히 다름
+    paintBox(frame, 22, 18, 34, 42, [20, 180, 210]);
+
+    const cut = extractObject(frame, background, { rows: 4 });
+    expect(cut).not.toBeNull();
+    expect(cut?.box).toEqual({ x0: 22, y0: 18, x1: 34, y1: 42 });
+  });
 });

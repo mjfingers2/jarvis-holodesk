@@ -1,10 +1,11 @@
 /**
- * 옆모습(Profile)을 빙 돌려서 진짜 3D 덩어리로 만든다.
- * 사진을 입힐 수 있게 uv(그림 좌표)도 같이 만든다.
- * 밖에서 쓰는 것: revolve, stackPlan, bakeParts, stackMeshes, meshBounds 다섯 개.
+ * 오려 낸 물건(Cutout / Profile)을 진짜 3D 덩어리로 만든다.
+ * - revolve: 컵·병처럼 둥근 물건을 세로축으로 돌려 만든다 (옆모습이 있으면 타원·사각 단면까지).
+ * - inflateCutout: 스마트폰·가위·피규어처럼 비대칭이거나 납작한 물건을 앞모습 실루엣 그대로 앞뒤 볼록한 3D로 만든다.
+ * 밖에서 쓰는 것: revolve, inflateCutout, isSymmetricCutout, stackPlan, bakeParts, stackMeshes, meshBounds.
  */
 
-import type { Profile } from './silhouette';
+import type { Cutout, Profile } from './silhouette';
 
 export interface Mesh {
   readonly positions: Float32Array;
@@ -27,24 +28,35 @@ export interface Part {
   readonly offsetY: number;
   /** 폭을 맞추려고 키운 배수 */
   readonly scale: number;
-  /** 입힐 사진 (없으면 단색) */
+  /** 2D 카드/대표 사진 (투명 배경) */
   readonly texture?: string;
+  /** 3D 메쉬 표면에 입힐 경계 채움 사진 (없으면 texture 를 쓴다) */
+  readonly meshTexture?: string;
 }
 
 /**
  * 옆모습을 세로축 둘레로 한 바퀴 돌려 3D 를 만든다.
  * 가로 폭은 1, 세로는 profile.aspect 가 된다. 바닥이 y=0.
  *
- * @param side 옆에서 한 번 더 찍은 모습. 주면 앞뒤 두께를 그 모습대로 만든다(타원 단면).
+ * @param side 옆에서 한 번 더 찍은 모습. 주면 앞뒤 두께를 그 모습대로 만든다.
  *             없으면 앞모습과 같은 두께로 본다(동그란 단면).
+ * @param squareness 0 이면 둥근 원/타원, 1 에 가까우면 모서리가 살아 있는 사각 기둥(0~1).
  */
-export function revolve(profile: Profile, segments = 48, side: Profile | null = null): Mesh {
+export function revolve(
+  profile: Profile,
+  segments = 48,
+  side: Profile | null = null,
+  squareness = 0,
+): Mesh {
   const rows = profile.radii.length;
   if (rows < 2 || segments < 3) return emptyMesh();
 
   const height = profile.aspect;
   // 옆모습의 폭은 자기 상자 기준이라, 두 사진의 키가 같다는 점을 써서 앞모습 기준으로 바꾼다.
   const depthScale = side && side.aspect > 0 ? profile.aspect / side.aspect : 1;
+  // superellipse 지수: 2 = 타원, 5 = 둥근 모서리 사각형
+  const power = 2 + clamp01(squareness) * 3;
+  const exp = 2 / power;
 
   const positions: number[] = [];
   const uvs: number[] = [];
@@ -58,10 +70,14 @@ export function revolve(profile: Profile, segments = 48, side: Profile | null = 
     const y = height * (1 - at);
     for (let s = 0; s < segments; s++) {
       const angle = (s / segments) * Math.PI * 2;
-      const x = lean + rx * Math.cos(angle);
-      positions.push(x, y, rz * Math.sin(angle));
-      // 사진을 앞뒤로 똑같이 감는다. 그래서 뒤로 돌려도 그 자리 색이 이어진다.
-      uvs.push(clamp01(x + 0.5), at);
+      const c = Math.cos(angle);
+      const sn = Math.sin(angle);
+      const sx = Math.sign(c) * Math.pow(Math.abs(c), exp);
+      const sz = Math.sign(sn) * Math.pow(Math.abs(sn), exp);
+      const x = lean + rx * sx;
+      positions.push(x, y, rz * sz);
+      // 0.01~0.99 안쪽으로 살짝 안겨서 가장자리 경계 번짐을 줄인다.
+      uvs.push(clampRange(x + 0.5, 0.01, 0.99), clampRange(at, 0.01, 0.99));
     }
   }
 
@@ -87,6 +103,207 @@ export function revolve(profile: Profile, segments = 48, side: Profile | null = 
     uvs: new Float32Array(uvs),
     indices: new Uint32Array(indices),
   };
+}
+
+/**
+ * 오려 낸 실루엣(Cutout) 그대로 앞뒤가 둥글게 부푼 입체 3D 덩어리를 만든다.
+ * 비대칭 물건·스마트폰·가위·인형 등도 실루엣과 사진 색이 망가지지 않는다.
+ * 가로 폭은 1, 세로는 box 비율(aspect), 바닥이 y=0.
+ */
+export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols = 56, rows = 72): Mesh {
+  const { box, mask, width } = cutout;
+  const bw = Math.max(1, box.x1 - box.x0 + 1);
+  const bh = Math.max(1, box.y1 - box.y0 + 1);
+  const aspect = bh / bw;
+  if (cols < 4 || rows < 4 || cutout.pixels === 0) return emptyMesh();
+
+  // 각 격자 칸이 물체 안쪽인지 판정
+  const cellInside = new Uint8Array(cols * rows);
+  let anyInside = false;
+  for (let cy = 0; cy < rows; cy++) {
+    const py = Math.min(box.y1, box.y0 + Math.floor(((cy + 0.5) * bh) / rows));
+    for (let cx = 0; cx < cols; cx++) {
+      const px = Math.min(box.x1, box.x0 + Math.floor(((cx + 0.5) * bw) / cols));
+      if (mask[py * width + px] === 1) {
+        cellInside[cy * cols + cx] = 1;
+        anyInside = true;
+      }
+    }
+  }
+  if (!anyInside) return emptyMesh();
+
+  // 꼭짓점 (cols+1) * (rows+1) 에서 바깥 경계까지의 최단 거리 계산 (BFS)
+  const vxCount = cols + 1;
+  const vyCount = rows + 1;
+  const totalVerts = vxCount * vyCount;
+  const dist = new Float32Array(totalVerts).fill(-1);
+  const queue: number[] = [];
+
+  for (let gy = 0; gy < vyCount; gy++) {
+    for (let gx = 0; gx < vxCount; gx++) {
+      let touchesIn = false;
+      let touchesOut = false;
+      for (const dy of [-1, 0]) {
+        for (const dx of [-1, 0]) {
+          const cx = gx + dx;
+          const cy = gy + dy;
+          if (cx < 0 || cx >= cols || cy < 0 || cy >= rows) {
+            touchesOut = true;
+          } else if (cellInside[cy * cols + cx] === 1) {
+            touchesIn = true;
+          } else {
+            touchesOut = true;
+          }
+        }
+      }
+      const vi = gy * vxCount + gx;
+      if (!touchesIn || touchesOut) {
+        dist[vi] = 0;
+        if (touchesIn) queue.push(vi);
+      }
+    }
+  }
+
+  for (let head = 0; head < queue.length; head++) {
+    const vi = queue[head] as number;
+    const gx = vi % vxCount;
+    const gy = (vi - gx) / vxCount;
+    const nextDist = (dist[vi] ?? 0) + 1;
+    const neighbors = [
+      gx > 0 ? vi - 1 : -1,
+      gx < cols ? vi + 1 : -1,
+      gy > 0 ? vi - vxCount : -1,
+      gy < rows ? vi + vxCount : -1,
+    ];
+    for (const ni of neighbors) {
+      if (ni < 0 || (dist[ni] ?? -1) >= 0) continue;
+      dist[ni] = nextDist;
+      queue.push(ni);
+    }
+  }
+
+  for (let pass = 0; pass < 2; pass++) {
+    const prev = dist.slice();
+    for (let gy = 1; gy < rows; gy++) {
+      for (let gx = 1; gx < cols; gx++) {
+        const vi = gy * vxCount + gx;
+        if ((prev[vi] ?? 0) <= 0) continue;
+        dist[vi] =
+          ((prev[vi] ?? 0) * 4 +
+            (prev[vi - 1] ?? 0) +
+            (prev[vi + 1] ?? 0) +
+            (prev[vi - vxCount] ?? 0) +
+            (prev[vi + vxCount] ?? 0)) /
+          8;
+      }
+    }
+  }
+
+  let maxDist = 1;
+  for (let i = 0; i < totalVerts; i++) {
+    const d = dist[i] ?? 0;
+    if (d > maxDist) maxDist = d;
+  }
+
+  const bevel = Math.max(2, Math.min(maxDist, Math.min(cols, rows) * 0.3));
+  const halfDepth = Math.min(maxDepth, Math.max(0.1, Math.min(1, aspect) * 0.28)) * 0.5;
+
+  // 앞면(0 .. totalVerts-1) 과 뒷면(totalVerts .. 2*totalVerts-1) 점 생성
+  // 경계점(dist === 0)은 z=0 이라서 앞·뒤가 딱 맞물려 닫힌 덩어리가 된다.
+  const usedFront = new Int32Array(totalVerts).fill(-1);
+  const usedBack = new Int32Array(totalVerts).fill(-1);
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const getVertex = (vi: number, front: boolean): number => {
+    const table = front ? usedFront : usedBack;
+    if (table[vi] !== -1) return table[vi] as number;
+    const gx = vi % vxCount;
+    const gy = (vi - gx) / vxCount;
+    const d = Math.max(0, dist[vi] ?? 0);
+    const t = clamp01(d / bevel);
+    // 원호(둥근 베벨) + 안쪽 살짝 볼록한 느낌
+    const dome = Math.sqrt(Math.max(0, 1 - (1 - t) * (1 - t)));
+    const extra = 0.18 * clamp01(d / maxDist);
+    const z = (front ? 1 : -1) * halfDepth * (dome * 0.85 + extra);
+
+    const x = gx / cols - 0.5;
+    const y = (1 - gy / rows) * aspect;
+    const idx = positions.length / 3;
+    positions.push(x, y, z);
+    uvs.push(clampRange(gx / cols, 0.005, 0.995), clampRange(gy / rows, 0.005, 0.995));
+    table[vi] = idx;
+    return idx;
+  };
+
+  for (let cy = 0; cy < rows; cy++) {
+    for (let cx = 0; cx < cols; cx++) {
+      if (cellInside[cy * cols + cx] !== 1) continue;
+      const v00 = cy * vxCount + cx;
+      const v10 = v00 + 1;
+      const v01 = v00 + vxCount;
+      const v11 = v01 + 1;
+
+      // 앞면 (+z, 반시계)
+      const f00 = getVertex(v00, true);
+      const f10 = getVertex(v10, true);
+      const f01 = getVertex(v01, true);
+      const f11 = getVertex(v11, true);
+      indices.push(f00, f01, f10, f10, f01, f11);
+
+      // 뒷면 (-z, 시계 방향 반전)
+      const b00 = getVertex(v00, false);
+      const b10 = getVertex(v10, false);
+      const b01 = getVertex(v01, false);
+      const b11 = getVertex(v11, false);
+      indices.push(b00, b10, b01, b10, b11, b01);
+    }
+  }
+
+  const positionArray = new Float32Array(positions);
+  return {
+    positions: positionArray,
+    normals: computeNormals(positionArray, indices),
+    uvs: new Float32Array(uvs),
+    indices: new Uint32Array(indices),
+  };
+}
+
+/**
+ * 물건이 컵·병처럼 좌우가 대칭인 회전체에 어울리는지,
+ * 아니면 비대칭·구멍·납작한 물건이라 실루엣 입체(inflateCutout)가 나은지 판단한다.
+ */
+export function isSymmetricCutout(cutout: Cutout): { symmetric: boolean; squareness: number } {
+  const { box, mask, width, profile } = cutout;
+  const bw = Math.max(1, box.x1 - box.x0 + 1);
+  const bh = Math.max(1, box.y1 - box.y0 + 1);
+  const rectFill = cutout.pixels / (bw * bh);
+
+  let both = 0;
+  let either = 0;
+  const step = Math.max(1, Math.floor(Math.min(bw, bh) / 48));
+  for (let y = box.y0; y <= box.y1; y += step) {
+    for (let x = box.x0; x <= box.x1; x += step) {
+      const mx = box.x1 - (x - box.x0);
+      const a = mask[y * width + x] === 1;
+      const b = mask[y * width + mx] === 1;
+      if (a && b) both++;
+      if (a || b) either++;
+    }
+  }
+  const symmetry = either > 0 ? both / either : 0;
+
+  // 가운데 치우침이 작고, 좌우 대칭도가 높고, 세로가 어느 정도 있는 꽉 찬 물건만 회전체로 본다.
+  let meanLean = 0;
+  for (let i = 0; i < profile.centers.length; i++) {
+    meanLean += Math.abs(profile.centers[i] ?? 0);
+  }
+  meanLean /= Math.max(1, profile.centers.length);
+
+  const symmetric = symmetry >= 0.86 && meanLean < 0.05 && rectFill >= 0.52 && profile.aspect >= 0.72;
+  const squareness = rectFill > 0.84 ? clamp01((rectFill - 0.8) / 0.18) : 0;
+  return { symmetric, squareness };
 }
 
 /**
@@ -188,6 +405,10 @@ function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
+function clampRange(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
 /** 옆모습에서 "위에서 몇 퍼센트 지점" 의 반지름을 꺼낸다 (줄 수가 달라도 맞게). */
 function sampleRadius(profile: Profile, at: number): number {
   const rows = profile.radii.length;
@@ -216,7 +437,7 @@ function addCap(
   const lean = profile.centers[row] ?? 0;
   const center = positions.length / 3;
   positions.push(lean, height * (1 - at), 0);
-  uvs.push(clamp01(lean + 0.5), at);
+  uvs.push(clampRange(lean + 0.5, 0.01, 0.99), clampRange(at, 0.01, 0.99));
   for (let s = 0; s < segments; s++) {
     const a = row * segments + s;
     const b = row * segments + ((s + 1) % segments);

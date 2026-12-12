@@ -85,11 +85,12 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   pivot.add(content);
   scene.add(pivot);
 
-  scene.add(new THREE.AmbientLight(0x5fd8ff, 0.7));
-  const key = new THREE.DirectionalLight(0xffffff, 2.2);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+  scene.add(new THREE.HemisphereLight(0xf2fbff, 0x264458, 0.95));
+  const key = new THREE.DirectionalLight(0xffffff, 1.85);
   key.position.set(2, 3, 4);
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0x3bb6ff, 1.6);
+  const rim = new THREE.DirectionalLight(0x5fe3ff, 1.15);
   rim.position.set(-3, 1, -2);
   scene.add(rim);
 
@@ -219,7 +220,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
         baseY: part.offsetY,
         height: highY - lowY,
         index,
-        photo: toPhoto(part.texture),
+        photo: toPhoto(part.meshTexture ?? part.texture),
       });
     });
 
@@ -290,16 +291,16 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
         });
       case 'solid':
       default:
-        // 사진이 있으면 색을 건드리지 않는다 — 스캔한 그대로 보여야 하니까.
+        // 사진이 있으면 경계 채움 불투명 텍스처를 그대로 써서 구멍·색 변질이 없게 한다.
         return new THREE.MeshStandardMaterial({
           ...shared,
           color: photo ? 0xffffff : base,
           map: photo,
-          metalness: photo ? 0.05 : 0.35,
-          roughness: photo ? 0.7 : 0.35,
-          emissive: new THREE.Color(photo ? 0x2b6c87 : base).multiplyScalar(photo ? 0.16 : 0.12),
-          transparent: true,
-          opacity: photo ? 0.97 : 0.92,
+          metalness: photo ? 0.04 : 0.35,
+          roughness: photo ? 0.65 : 0.35,
+          emissive: new THREE.Color(photo ? 0x000000 : base).multiplyScalar(photo ? 0 : 0.12),
+          transparent: !photo,
+          opacity: photo ? 1 : 0.92,
         });
     }
   }

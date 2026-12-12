@@ -8,7 +8,7 @@ import { replyFor, WHEEL_ITEMS, type Intent } from './core/command';
 import { react } from './core/brain';
 import { greet, idleRemark, type Mood } from './core/banter';
 import { fitGear, type FaceBox, type Gear } from './core/gear';
-import { addItem, applyPinch, createDesk, type Desk } from './core/desk';
+import { addItem, applyPinch, createDesk, removeItem, type Desk } from './core/desk';
 import { readPinch, type HandPoint, type PinchState } from './core/pinch';
 import { readTwoHands, twoHandDelta, type TwoHandState } from './core/gesture';
 import { emptyPoseState, trackPose, type HandAction, type HandPose, type PoseState } from './core/handpose';
@@ -29,7 +29,7 @@ import { toGLB } from './core/glb';
 import { makeProduct } from './core/product';
 import { grabFrame, startCamera, stopCamera, type Camera } from './vision/camera';
 import { createHandReader, type HandReader } from './vision/hands';
-import { addSideView, scanObject, type ScanResult } from './vision/scan';
+import { addSideView, scanObject, setScanShape, type ScanResult } from './vision/scan';
 import { createFaceReader, type FaceReader } from './vision/face';
 import { grabScreen } from './vision/screen';
 import { createMicMeter, type MicMeter } from './vision/mic';
@@ -97,6 +97,7 @@ let camera: Camera | null = null;
 let hands: HandReader | null = null;
 let faces: FaceReader | null = null;
 let face: FaceBox | null = null;
+let latestHands: HandPoint[][] = [];
 /** 지금 착용 중인 장비들 */
 const worn = new Map<string, Gear>();
 let lastHeardAt = performance.now();
@@ -317,6 +318,7 @@ function loop(now: number): void {
   const raw = hands?.read(video, now) ?? [];
   // 화면은 거울이라 좌우를 뒤집어야 손이 보이는 자리와 맞는다.
   const mirrored = raw.map((hand) => hand.map((p) => ({ x: 1 - p.x, y: p.y, z: p.z }) as HandPoint));
+  latestHands = mirrored;
 
   const handA = mirrored[0];
   const handB = mirrored[1];
@@ -892,9 +894,9 @@ function doScan(): void {
     return;
   }
 
-  const result = scanObject(grabFrame(camera), background);
+  const result = scanObject(grabFrame(camera), background, { hands: latestHands, face });
   if (!result) {
-    showToast('물건을 못 찾았어요. 밝은 곳에서 배경과 다른 색 물건으로 해 보세요.');
+    showToast('물건을 못 찾았어요. 배경과 색이 다른 물건을 화면 가운데에 들어 보세요.');
     return;
   }
 
@@ -912,13 +914,26 @@ function doScan(): void {
 
   showScan(scan);
   renderCards();
-  showToast(`${scan.label} 스캔 완료 — 색까지 입혔어요. "옆면도" 하면 두께까지 살려요.`);
+  showToast(
+    result.shape === 'inflate'
+      ? `${scan.label} 스캔 완료 — 실루엣 그대로 입체 3D로 만들었어요.`
+      : `${scan.label} 스캔 완료 — 둥근 3D로 만들었어요. "옆면도" 하면 두께도 맞춰요.`,
+  );
 }
 
 /** 스캔 하나를 사진까지 입혀서 띄운다. */
 function showScan(scan: Scan): void {
   showParts(
-    [{ name: scan.label, mesh: scan.result.mesh, offsetY: 0, scale: 1, texture: scan.result.texture }],
+    [
+      {
+        name: scan.label,
+        mesh: scan.result.mesh,
+        offsetY: 0,
+        scale: 1,
+        texture: scan.result.texture,
+        meshTexture: scan.result.meshTexture,
+      },
+    ],
     scan.label,
     CYAN,
   );
@@ -931,13 +946,17 @@ function doSideScan(): void {
     showToast('먼저 앞에서 한 번 스캔해 주세요.');
     return;
   }
-  const better = addSideView(scan.result, grabFrame(camera), background);
+  const better = addSideView(scan.result, grabFrame(camera), background, {
+    hands: latestHands,
+    face,
+  });
   if (!better) {
     showToast('옆모습을 못 찾았어요.');
     return;
   }
   scan.result = better;
   showScan(scan);
+  renderCards();
   showToast(`${scan.label} 두께까지 살렸어요.`);
 }
 
@@ -967,16 +986,59 @@ function renderCards(): void {
       img.alt = scan.label;
 
       const body = document.createElement('div');
+      const head = document.createElement('div');
+      head.className = 'card-head';
+
       const no = document.createElement('div');
       no.className = 'no';
       no.textContent = scan.label;
+
+      const actions = document.createElement('div');
+      actions.className = 'card-actions';
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'card-btn';
+      toggleBtn.textContent = scan.result.shape === 'inflate' ? '입체' : '원통';
+      toggleBtn.title = '3D 모양 바꾸기 (실루엣 입체 ↔ 원통 회전체)';
+      toggleBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const nextShape = scan.result.shape === 'inflate' ? 'revolve' : 'inflate';
+        scan.result = setScanShape(scan.result, nextShape);
+        showScan(scan);
+        renderCards();
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'card-btn del';
+      delBtn.textContent = '✕';
+      delBtn.setAttribute('aria-label', `${scan.label} 지우기`);
+      delBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const at = scans.indexOf(scan);
+        if (at >= 0) scans.splice(at, 1);
+        desk = removeItem(desk, scan.id);
+        renderCards();
+        const last = scans[scans.length - 1];
+        if (last) showScan(last);
+        else {
+          currentParts = null;
+          stage?.show(null, CYAN);
+        }
+      });
+
+      actions.append(toggleBtn, delBtn);
+      head.append(no, actions);
+
       const input = document.createElement('input');
       input.value = scan.label;
       input.setAttribute('aria-label', `${scan.label} 이름`);
+      input.addEventListener('click', (event) => event.stopPropagation());
       input.addEventListener('input', () => {
         scan.label = input.value;
       });
-      body.append(no, input);
+      body.append(head, input);
 
       card.append(img, body);
       card.addEventListener('click', () => {
@@ -1003,6 +1065,7 @@ function mergeScans(): void {
   const plan = stackPlan(bottom.result.mesh, top.result.mesh, 0.02).map((part, i) => ({
     ...part,
     texture: i === 0 ? bottom.result.texture : top.result.texture,
+    meshTexture: i === 0 ? bottom.result.meshTexture : top.result.meshTexture,
   }));
   const product = makeProduct(bottom.label, top.label);
   showParts(plan, product.name, GOLD);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { meshBounds, revolve, stackMeshes } from './mesh';
+import { inflateCutout, isSymmetricCutout, meshBounds, revolve, stackMeshes } from './mesh';
+import { extractObject, type Cutout, type Frame } from './silhouette';
 import type { Profile } from './silhouette';
 
 function cylinder(rows = 8, radius = 0.5, aspect = 2): Profile {
@@ -81,5 +82,73 @@ describe('stackMeshes', () => {
     const empty = revolve({ radii: new Float32Array(1), centers: new Float32Array(1), aspect: 1 });
     const merged = stackMeshes(bottom, empty);
     expect(merged.positions.length).toBe(bottom.positions.length);
+  });
+
+  it('squareness 를 주면 대각선 모서리가 원보다 바깥으로 각지게 나온다', () => {
+    const prof = cylinder(6, 0.5, 1);
+    const round = revolve(prof, 16, null, 0);
+    const square = revolve(prof, 16, null, 1);
+    // 2번 인덱스(angle = 2/16 * 2pi = 45도)
+    const rX = Math.abs(round.positions[2 * 3] ?? 0);
+    const sX = Math.abs(square.positions[2 * 3] ?? 0);
+    expect(sX).toBeGreaterThan(rX + 0.05);
+  });
+});
+
+describe('inflateCutout & symmetry', () => {
+  function makeCutout(paint: (frame: Frame) => void): Cutout {
+    const w = 40;
+    const h = 40;
+    const bgData = new Uint8ClampedArray(w * h * 4);
+    const frData = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      bgData[i * 4 + 3] = 255;
+      frData[i * 4 + 3] = 255;
+    }
+    const bg: Frame = { data: bgData, width: w, height: h };
+    const fr: Frame = { data: frData, width: w, height: h };
+    paint(fr);
+    const cut = extractObject(fr, bg, { rows: 16 });
+    if (!cut) throw new Error('cutout expected');
+    return cut;
+  }
+
+  function fillRect(frame: Frame, x0: number, y0: number, x1: number, y1: number): void {
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const p = (y * frame.width + x) * 4;
+        frame.data[p] = 20;
+        frame.data[p + 1] = 200;
+        frame.data[p + 2] = 220;
+      }
+    }
+  }
+
+  it('비대칭 L자 물건은 비대칭으로 보고, 실루엣 그대로 앞뒤 볼록한 3D를 만든다', () => {
+    const lShape = makeCutout((fr) => {
+      fillRect(fr, 8, 6, 16, 34);
+      fillRect(fr, 8, 24, 32, 34);
+    });
+    expect(isSymmetricCutout(lShape).symmetric).toBe(false);
+
+    const mesh = inflateCutout(lShape, 0.3, 24, 24);
+    const bounds = meshBounds(mesh);
+    expect(mesh.positions.length).toBeGreaterThan(0);
+    expect(mesh.indices.length % 3).toBe(0);
+    expect(bounds.min[2]).toBeLessThan(-0.04);
+    expect(bounds.max[2]).toBeGreaterThan(0.04);
+    expect(bounds.max[2]).toBeCloseTo(-bounds.min[2], 5);
+    for (const uv of mesh.uvs) {
+      expect(uv).toBeGreaterThanOrEqual(0);
+      expect(uv).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('대칭으로 서 있는 물건은 회전체 후보로 판정한다', () => {
+    const bottle = makeCutout((fr) => {
+      fillRect(fr, 14, 6, 25, 14);
+      fillRect(fr, 11, 15, 28, 34);
+    });
+    expect(isSymmetricCutout(bottle).symmetric).toBe(true);
   });
 });

@@ -245,18 +245,53 @@ function drawCursor(ctx: CanvasRenderingContext2D, pinch: PinchState, w: number,
 
 function drawCountdown(ctx: CanvasRenderingContext2D, seconds: number, w: number, h: number): void {
   ctx.save();
+  const bw = w * 0.56;
+  const bh = h * 0.64;
+  const x0 = (w - bw) / 2;
+  const y0 = (h - bh) / 2;
+  const corner = Math.min(w, h) * 0.05;
+
   ctx.strokeStyle = GOLD;
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 3;
   ctx.shadowColor = GOLD;
-  ctx.shadowBlur = 20;
-  const m = Math.min(w, h) * 0.12;
-  ctx.strokeRect(m, m, w - m * 2, h - m * 2);
-  ctx.shadowBlur = 10;
+  ctx.shadowBlur = 16;
+  // 네 모퉁이 조준 괄호
+  for (const [cx, cy, dx, dy] of [
+    [x0, y0, 1, 1],
+    [x0 + bw, y0, -1, 1],
+    [x0, y0 + bh, 1, -1],
+    [x0 + bw, y0 + bh, -1, -1],
+  ] as const) {
+    ctx.beginPath();
+    ctx.moveTo(cx + dx * corner, cy);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx, cy + dy * corner);
+    ctx.stroke();
+  }
+
+  // 오르내리는 스캔 줄
+  const phase = (performance.now() % 1100) / 1100;
+  const scanY = y0 + bh * phase;
+  ctx.strokeStyle = 'rgba(95, 227, 255, 0.8)';
+  ctx.lineWidth = 2;
+  ctx.shadowColor = CYAN;
+  ctx.beginPath();
+  ctx.moveTo(x0 + 8, scanY);
+  ctx.lineTo(x0 + bw - 8, scanY);
+  ctx.stroke();
+
   ctx.fillStyle = GOLD;
-  ctx.font = `700 ${Math.round(Math.min(w, h) * 0.22)}px ui-monospace, monospace`;
+  ctx.shadowColor = GOLD;
+  ctx.shadowBlur = 10;
+  ctx.font = `700 ${Math.round(Math.min(w, h) * 0.16)}px ui-monospace, monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(seconds > 0 ? String(seconds) : 'SCAN', w / 2, h / 2);
+
+  ctx.fillStyle = '#dff6ff';
+  ctx.shadowBlur = 0;
+  ctx.font = `${Math.round(Math.min(w, h) * 0.026)}px ui-monospace, monospace`;
+  ctx.fillText('물건을 틀 안에 들고 잠깐 멈추세요', w / 2, y0 + bh + 22);
   ctx.restore();
 }
 
