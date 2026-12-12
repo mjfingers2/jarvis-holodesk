@@ -10,7 +10,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = resolve(root, 'dist/download');
 const stage = resolve(root, 'dist/.pack/jarvis-holodesk');
 
-const INCLUDE = ['src', 'app', 'scripts', 'public/mediapipe/wasm', 'index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'README.md', 'LICENSE'];
+const INCLUDE = ['api', 'src', 'app', 'scripts', 'public/mediapipe/wasm', 'index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'README.md', 'LICENSE'];
 
 await rm(resolve(root, 'dist/.pack'), { recursive: true, force: true });
 await mkdir(stage, { recursive: true });

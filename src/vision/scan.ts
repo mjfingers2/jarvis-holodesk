@@ -1,26 +1,30 @@
 /**
- * 웹캠 사진 한 장을 "오려 낸 그림 + 색까지 입힌 3D 덩어리" 로 바꾼다.
+ * 웹캠 사진 한 장을 "오려 낸 그림 + 실제 깊이가 살아 있는 3D 덩어리" 로 바꾼다.
+ * - AI 깊이 맵(DepthMap)이 있으면 실제 앞뒤 기울기·굴곡을 반영한 깊이 3D(buildDepthMesh)를 만든다.
  * - 카드용 투명 사진(texture)과 3D·블렌더용 테두리 번짐 없는 불투명 사진(meshTexture)을 따로 만든다.
- * - 물건이 대칭이면 회전체(revolve), 비대칭·납작하면 실루엣 입체(inflateCutout)를 자동 선택한다.
  * 밖에서 쓰는 것: scanObject, addSideView, setScanShape 세 개.
  */
 
 import {
   extractObject,
   type Cutout,
+  type DepthMap,
   type FaceRegion,
   type HandLandmark,
   type Profile,
 } from '../core/silhouette';
+import { buildDepthMesh } from '../core/depthMesh';
 import { inflateCutout, isSymmetricCutout, revolve } from '../core/mesh';
 import type { Mesh } from '../core/mesh';
 
-export type ScanShape = 'inflate' | 'revolve';
+export type ScanShape = 'depth' | 'inflate' | 'revolve';
 
 export interface ScanOptions {
   readonly hands?: readonly (readonly HandLandmark[])[];
   readonly face?: FaceRegion | null;
   readonly shape?: ScanShape;
+  readonly depth?: DepthMap | null;
+  readonly backgroundDepth?: DepthMap | null;
 }
 
 export interface ScanResult {
@@ -34,6 +38,8 @@ export interface ScanResult {
   readonly mesh: Mesh;
   readonly shape: ScanShape;
   readonly squareness: number;
+  /** AI 가 잰 깊이 맵 (있으면 'depth' 모드로 언제든 다시 그릴 수 있다) */
+  readonly depthMap: DepthMap | null;
   /** 앞모습. 나중에 옆모습을 더할 때 쓴다 */
   readonly profile: Profile;
   /** 옆모습. 있으면 모양을 바꿔도 두께를 유지한다 */
@@ -54,17 +60,18 @@ export function scanObject(
   background: ImageData,
   options: ScanOptions = {},
 ): ScanResult | null {
+  const depthMap = options.depth ?? null;
   const cutout = extractObject(frame, background, {
     rows: 96,
     hands: options.hands,
     face: options.face,
+    depth: depthMap,
+    backgroundDepth: options.backgroundDepth,
   });
   if (!cutout) return null;
 
   const { squareness } = isSymmetricCutout(cutout);
-  // 기본은 항상 실루엣 그대로 입체 3D (연필 등이 항아리로 변형되지 않게).
-  // 원통형은 카드의 '원통' 전환 또는 "옆면도" 촬영 시 쓴다.
-  const shape: ScanShape = options.shape ?? 'inflate';
+  const shape: ScanShape = options.shape ?? (depthMap ? 'depth' : 'inflate');
   const { cardUrl, meshUrl } = renderTextures(frame, cutout);
 
   return {
@@ -72,9 +79,10 @@ export function scanObject(
     texture: cardUrl,
     meshTexture: meshUrl,
     texturePng: decodeDataUrl(meshUrl),
-    mesh: buildMesh(cutout, shape, null, squareness),
+    mesh: buildMesh(cutout, shape, depthMap, null, squareness),
     shape,
     squareness,
+    depthMap,
     profile: cutout.profile,
     sideProfile: null,
     hasSide: false,
@@ -92,36 +100,43 @@ export function addSideView(
     rows: 96,
     hands: options.hands,
     face: options.face,
+    depth: options.depth,
+    backgroundDepth: options.backgroundDepth,
   });
   if (!side) return null;
   return {
     ...scan,
     shape: 'revolve',
     sideProfile: side.profile,
-    mesh: buildMesh(scan.cutout, 'revolve', side.profile, scan.squareness),
+    mesh: buildMesh(scan.cutout, 'revolve', scan.depthMap, side.profile, scan.squareness),
     hasSide: true,
   };
 }
 
-/** 이미 스캔한 물건의 3D 방식(실루엣 입체 ↔ 원통 회전체)만 바꾼다. */
+/** 이미 스캔한 물건의 3D 방식(깊이 3D ↔ 실루엣 입체 ↔ 원통 회전체)을 바꾼다. */
 export function setScanShape(scan: ScanResult, shape: ScanShape): ScanResult {
   if (scan.shape === shape) return scan;
   return {
     ...scan,
     shape,
-    mesh: buildMesh(scan.cutout, shape, scan.sideProfile, scan.squareness),
+    mesh: buildMesh(scan.cutout, shape, scan.depthMap, scan.sideProfile, scan.squareness),
   };
 }
 
 function buildMesh(
   cutout: Cutout,
   shape: ScanShape,
+  depthMap: DepthMap | null,
   side: Profile | null,
   squareness: number,
 ): Mesh {
-  return shape === 'inflate'
-    ? inflateCutout(cutout)
-    : revolve(cutout.profile, SEGMENTS, side, squareness);
+  if (shape === 'depth' && depthMap) {
+    return buildDepthMesh(cutout, depthMap);
+  }
+  if (shape === 'revolve') {
+    return revolve(cutout.profile, SEGMENTS, side, squareness);
+  }
+  return inflateCutout(cutout);
 }
 
 /**
@@ -139,7 +154,6 @@ function renderTextures(frame: ImageData, cutout: Cutout): { cardUrl: string; me
   const ctx = canvas.getContext('2d');
   if (!ctx) return { cardUrl: '', meshUrl: '' };
 
-  // 1. 2D 카드용 투명 배경 (경계 1픽셀만 살짝 부드럽게)
   const card = ctx.createImageData(w, h);
   const inside = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
@@ -160,7 +174,6 @@ function renderTextures(frame: ImageData, cutout: Cutout): { cardUrl: string; me
   ctx.putImageData(card, 0, 0);
   const cardUrl = canvas.toDataURL('image/png');
 
-  // 2. 3D 메쉬용 불투명 사진: 바깥 픽셀을 가장 가까운 물건 픽셀 색으로 BFS 확장
   const filled = new Uint8Array(inside);
   const meshImg = ctx.createImageData(w, h);
   meshImg.data.set(card.data);
@@ -171,7 +184,6 @@ function renderTextures(frame: ImageData, cutout: Cutout): { cardUrl: string; me
       const idx = y * w + x;
       if (inside[idx] !== 1) continue;
       meshImg.data[idx * 4 + 3] = 255;
-      // 경계에 닿은 안쪽 픽셀만 큐에 넣는다
       const border =
         (x > 0 && inside[idx - 1] === 0) ||
         (x < w - 1 && inside[idx + 1] === 0) ||

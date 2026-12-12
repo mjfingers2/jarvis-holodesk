@@ -1,8 +1,11 @@
 /**
- * 한국어로 듣고(음성 인식), 한국어로 대답한다(읽어 주기).
- * 크롬에서만 듣기가 되고, 안 되는 브라우저에서는 타자로 명령을 받는다.
+ * 한국어로 듣고(음성 인식), 자연스러운 한국어 남성 성우 목소리로 대답한다.
+ * - 인위적인 딜레이나 억지 피치 변조를 걸지 않고 96kbps 순정 신경망 음성을 그대로 재생한다.
+ * - 자주 쓰는 대사는 깨어날 때 미리 받아 두어 지연 없이 바로 말하게 한다.
  * 밖에서 쓰는 것: createVoice 하나.
  */
+
+import { pickJarvisVoice } from './core/voicePick';
 
 export interface Voice {
   readonly supported: boolean;
@@ -10,6 +13,8 @@ export interface Voice {
   listen(onText: (said: string) => void): void;
   stop(): void;
   say(text: string): void;
+  /** 사용자 클릭 직후 오디오를 깨우고 자주 쓰는 대사를 미리 받아 둔다 */
+  warmup?(lines?: readonly string[]): void;
 }
 
 interface SpeechResultLike {
@@ -43,8 +48,125 @@ export function createVoice(): Voice {
   let recognition: RecognitionLike | null = null;
   let wantListening = false;
 
+  let ctx: AudioContext | null = null;
+  let activeSource: AudioBufferSourceNode | null = null;
+  let speakTicket = 0;
+  const clipCache = new Map<string, AudioBuffer>();
+  const inflight = new Map<string, Promise<AudioBuffer>>();
+
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.getVoices();
+  }
+
+  function ensureContext(): AudioContext | null {
+    if (ctx) return ctx;
+    try {
+      ctx = new AudioContext();
+      return ctx;
+    } catch {
+      return null;
+    }
+  }
+
+  function stopCurrentSpeech(): void {
+    speakTicket++;
+    if (activeSource) {
+      try {
+        activeSource.stop();
+        activeSource.disconnect();
+      } catch {
+        /* 이미 멈췄으면 무시 */
+      }
+      activeSource = null;
+    }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }
+
+  function speakFallback(text: string): void {
+    if (!('speechSynthesis' in window)) return;
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'ko-KR';
+    const picked = pickJarvisVoice(window.speechSynthesis.getVoices());
+    if (picked) utterance.voice = picked;
+    utterance.rate = 1.0;
+    utterance.pitch = 0.96;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  }
+
+  async function loadClip(audioCtx: AudioContext, text: string): Promise<AudioBuffer> {
+    const cached = clipCache.get(text);
+    if (cached) return cached;
+
+    const pending = inflight.get(text);
+    if (pending) return pending;
+
+    const task = (async () => {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 5500);
+      try {
+        const res = await fetch(`/api/tts?text=${encodeURIComponent(text)}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`TTS ${res.status}`);
+        const bytes = await res.arrayBuffer();
+        if (bytes.byteLength < 128) throw new Error('empty audio');
+        const decoded = await audioCtx.decodeAudioData(bytes.slice(0));
+        if (clipCache.size >= 64) {
+          const first = clipCache.keys().next().value;
+          if (first !== undefined) clipCache.delete(first);
+        }
+        clipCache.set(text, decoded);
+        return decoded;
+      } finally {
+        window.clearTimeout(timeout);
+        inflight.delete(text);
+      }
+    })();
+
+    inflight.set(text, task);
+    return task;
+  }
+
+  async function speakNeural(text: string, ticket: number): Promise<void> {
+    const audioCtx = ensureContext();
+    if (!audioCtx) {
+      speakFallback(text);
+      return;
+    }
+    if (audioCtx.state === 'suspended') {
+      await audioCtx.resume().catch(() => undefined);
+    }
+
+    const buffer = await loadClip(audioCtx, text);
+    if (ticket !== speakTicket) return;
+
+    const source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audioCtx.destination);
+    activeSource = source;
+    source.onended = () => {
+      if (activeSource === source) activeSource = null;
+    };
+    source.start();
+  }
+
   return {
     supported: Ctor !== null,
+
+    warmup(lines = []) {
+      const audioCtx = ensureContext();
+      if (!audioCtx) return;
+      if (audioCtx.state === 'suspended') {
+        void audioCtx.resume().catch(() => undefined);
+      }
+      for (const line of lines) {
+        const clean = line.trim();
+        if (clean) void loadClip(audioCtx, clean).catch(() => undefined);
+      }
+    },
 
     listen(onText) {
       if (!Ctor) return;
@@ -78,16 +200,17 @@ export function createVoice(): Voice {
       wantListening = false;
       recognition?.stop();
       recognition = null;
+      stopCurrentSpeech();
     },
 
     say(text) {
-      if (text === '' || !('speechSynthesis' in window)) return;
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'ko-KR';
-      utterance.rate = 1.05;
-      utterance.pitch = 0.9;
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(utterance);
+      const clean = text.trim();
+      if (clean === '') return;
+      stopCurrentSpeech();
+      const ticket = speakTicket;
+      void speakNeural(clean, ticket).catch(() => {
+        if (ticket === speakTicket) speakFallback(clean);
+      });
     },
   };
 }

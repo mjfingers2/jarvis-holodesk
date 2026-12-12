@@ -26,14 +26,15 @@ import { measure, type Size } from './core/measure';
 import { measureBody, MATERIALS, type Body } from './core/volume';
 import { measureMotion, sampleHand, type HandSample, type Motion } from './core/telemetry';
 import { pickSharpestFrame, readLight, type Light } from './core/imagestats';
-import { extractObject } from './core/silhouette';
+import { extractObject, type DepthMap } from './core/silhouette';
 import { createSmoother, smoothFace, smoothHands } from './core/smooth';
 import { bakeParts, stackPlan, type Part } from './core/mesh';
 import { toGLB } from './core/glb';
 import { makeProduct } from './core/product';
 import { grabFrame, startCamera, stopCamera, type Camera } from './vision/camera';
 import { createHandReader, type HandReader } from './vision/hands';
-import { addSideView, scanObject, setScanShape, type ScanResult } from './vision/scan';
+import { addSideView, scanObject, setScanShape, type ScanResult, type ScanShape } from './vision/scan';
+import { createDepthReader, type DepthReader } from './vision/depth';
 import { createFaceReader, type FaceReader } from './vision/face';
 import { grabScreen } from './vision/screen';
 import { createMicMeter, type MicMeter } from './vision/mic';
@@ -100,6 +101,8 @@ const voice = createVoice();
 let camera: Camera | null = null;
 let hands: HandReader | null = null;
 let faces: FaceReader | null = null;
+let depthReader: DepthReader | null = null;
+let bgDepth: DepthMap | null = null;
 let face: FaceBox | null = null;
 let latestHands: HandPoint[][] = [];
 /** 지금 착용 중인 장비들 */
@@ -210,12 +213,13 @@ onDesktopVoice(
 async function runBoot(): Promise<void> {
   bootStart.disabled = true;
   bootStart.textContent = '깨우는 중…';
+  const opening = `${greet(moodNow(), Math.random())} ${replyFor('open')}`;
+  voice.warmup?.([opening, replyFor('scan'), replyFor('merge'), replyFor('explode')]);
   for (const line of BOOT_LINES) {
     bootLine.textContent = line;
     await wait(420);
   }
-  speak(greet(moodNow(), Math.random()));
-  await openHolodesk();
+  await openHolodesk(opening);
 }
 
 function wait(ms: number): Promise<void> {
@@ -224,7 +228,7 @@ function wait(ms: number): Promise<void> {
 
 /* ───────── 켜기 / 끄기 ───────── */
 
-async function openHolodesk(): Promise<void> {
+async function openHolodesk(openingLine?: string): Promise<void> {
   playSweep();
   boot.classList.add('gone');
   hud.hidden = false;
@@ -246,6 +250,12 @@ async function openHolodesk(): Promise<void> {
   });
   void createFaceReader().then((reader) => {
     faces = reader;
+  });
+  void createDepthReader().then(async (reader) => {
+    depthReader = reader;
+    if (!reader) return;
+    showToast('AI 깊이 스캔 준비됐어요 — 이제 실제 앞뒤 깊이까지 재요');
+    if (background) bgDepth = await reader.read(background);
   });
   void createMicMeter().then((meter) => {
     mic = meter;
@@ -283,7 +293,7 @@ async function openHolodesk(): Promise<void> {
 
   statusLabel.textContent = 'HOLODESK · ONLINE';
   statusLabel.classList.remove('off');
-  say('open');
+  speak(openingLine ?? replyFor('open'));
 
   await wait(700);
   captureBackground();
@@ -297,6 +307,7 @@ function closeHolodesk(): void {
   if (camera) stopCamera(video);
   hands?.close();
   faces?.close();
+  depthReader?.close();
   mic?.close();
   mic = null;
   stage?.dispose();
@@ -305,6 +316,8 @@ function closeHolodesk(): void {
   stopNativeEars = null;
   camera = null;
   hands = null;
+  depthReader = null;
+  bgDepth = null;
   stage = null;
   statusLabel.textContent = 'HOLODESK · OFFLINE';
   statusLabel.classList.add('off');
@@ -946,6 +959,13 @@ function captureBackground(): void {
   if (!camera) return;
   background = grabFrame(camera);
   previewBg = null;
+  bgDepth = null;
+  if (depthReader && background) {
+    const snap = background;
+    void depthReader.read(snap).then((map) => {
+      if (background === snap) bgDepth = map;
+    });
+  }
 }
 
 function downscaleFrame(src: ImageData, cam: Camera, scale: number): ImageData | null {
@@ -997,10 +1017,16 @@ async function captureSharpScan(): Promise<void> {
     await wait(250);
   }
   countdown = null;
-  doScan(pickSharpestFrame(frames));
+  const best = pickSharpestFrame(frames);
+  let frameDepth: DepthMap | null = null;
+  if (depthReader && background) {
+    showToast('실제 3D 깊이 분석 중…');
+    frameDepth = await depthReader.read(best);
+  }
+  doScan(best, frameDepth);
 }
 
-function doScan(bestFrame?: ImageData): void {
+function doScan(bestFrame?: ImageData, frameDepth: DepthMap | null = null): void {
   if (!camera) return;
   if (!background) {
     captureBackground();
@@ -1008,7 +1034,12 @@ function doScan(bestFrame?: ImageData): void {
     return;
   }
 
-  const result = scanObject(bestFrame ?? grabFrame(camera), background, { hands: latestHands, face });
+  const result = scanObject(bestFrame ?? grabFrame(camera), background, {
+    hands: latestHands,
+    face,
+    depth: frameDepth,
+    backgroundDepth: bgDepth,
+  });
   if (!result) {
     showToast('물건을 못 찾았어요. 배경과 색이 다른 물건을 화면 가운데에 들어 보세요.');
     return;
@@ -1035,11 +1066,13 @@ function doScan(bestFrame?: ImageData): void {
 
   showScan(scan);
   renderCards();
-  showToast(
-    result.shape === 'inflate'
-      ? `${scan.label} 스캔 완료 — 실루엣 그대로 입체 3D로 만들었어요.`
-      : `${scan.label} 스캔 완료 — 둥근 3D로 만들었어요. "옆면도" 하면 두께도 맞춰요.`,
-  );
+  const msg =
+    result.shape === 'depth'
+      ? `${scan.label} 스캔 완료 — AI 가 실제 앞뒤 깊이를 재서 3D로 만들었어요.`
+      : result.shape === 'inflate'
+        ? `${scan.label} 스캔 완료 — 실루엣 그대로 입체 3D로 만들었어요.`
+        : `${scan.label} 스캔 완료 — 둥근 3D로 만들었어요. "옆면도" 하면 두께도 맞춰요.`;
+  showToast(msg);
 }
 
 /** 스캔 하나를 사진까지 입혀서 띄운다. */
@@ -1120,11 +1153,20 @@ function renderCards(): void {
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.className = 'card-btn';
-      toggleBtn.textContent = scan.result.shape === 'inflate' ? '입체' : '원통';
-      toggleBtn.title = '3D 모양 바꾸기 (실루엣 입체 ↔ 원통 회전체)';
+      const shapeOrder: ScanShape[] = scan.result.depthMap
+        ? ['depth', 'inflate', 'revolve']
+        : ['inflate', 'revolve'];
+      const shapeName: Record<ScanShape, string> = {
+        depth: '깊이',
+        inflate: '입체',
+        revolve: '원통',
+      };
+      toggleBtn.textContent = shapeName[scan.result.shape];
+      toggleBtn.title = '3D 모양 바꾸기 (깊이 3D ↔ 실루엣 입체 ↔ 원통)';
       toggleBtn.addEventListener('click', (event) => {
         event.stopPropagation();
-        const nextShape = scan.result.shape === 'inflate' ? 'revolve' : 'inflate';
+        const at = shapeOrder.indexOf(scan.result.shape);
+        const nextShape = shapeOrder[(at + 1) % shapeOrder.length] ?? 'inflate';
         scan.result = setScanShape(scan.result, nextShape);
         showScan(scan);
         renderCards();

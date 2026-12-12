@@ -45,6 +45,7 @@
       "buildResources": "build"
     },
     "files": [
+      "api/**/*",
       "desktop/**/*",
       "dist/**/*",
       "package.json"
@@ -84,6 +85,8 @@
     "@capacitor-community/speech-recognition": "^8.0.0",
     "@capacitor/cli": "^9.2.0",
     "@capacitor/core": "^9.2.0",
-    "@capacitor/ios": "^9.2.0"
+    "@capacitor/ios": "^9.2.0",
+    "@huggingface/transformers": "^4.3.2",
+    "msedge-tts": "^2.1.1"
   }
 }

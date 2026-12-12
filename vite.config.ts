@@ -1,7 +1,30 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { resolve } from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+// @ts-expect-error -- 공용 Node ESM 음성 핸들러
+import ttsHandler from './api/tts.mjs';
+
+function jarvisTtsPlugin(): Plugin {
+  const middleware = (req: IncomingMessage, res: ServerResponse, next: () => void): void => {
+    if (req.url?.startsWith('/api/tts')) {
+      void ttsHandler(req, res);
+      return;
+    }
+    next();
+  };
+  return {
+    name: 'jarvis-tts',
+    configureServer(server) {
+      server.middlewares.use(middleware);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware);
+    },
+  };
+}
 
 export default defineConfig({
+  plugins: [jarvisTtsPlugin()],
   server: { port: 5261 },
   preview: { port: 5261 },
   build: {

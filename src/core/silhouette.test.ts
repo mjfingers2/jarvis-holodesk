@@ -220,4 +220,65 @@ describe('extractObject', () => {
     expect(cut).not.toBeNull();
     expect(cut?.box).toEqual({ x0: 28, y0: 10, x1: 32, y1: 45 });
   });
+
+  it('깊이 맵이 있으면 배경과 색이 똑같은 흰 물건도 앞쪽 깊이로 오려 내고 멀리 있는 잡음은 거른다', () => {
+    const bw = 60;
+    const bh = 60;
+    const bgData = new Uint8ClampedArray(bw * bh * 4);
+    const frData = new Uint8ClampedArray(bw * bh * 4);
+    const bgDepth = new Float32Array(bw * bh).fill(0.2);
+    const frDepth = new Float32Array(bw * bh).fill(0.2);
+
+    for (let i = 0; i < bw * bh; i++) {
+      bgData[i * 4] = 210;
+      bgData[i * 4 + 1] = 210;
+      bgData[i * 4 + 2] = 210;
+      bgData[i * 4 + 3] = 255;
+      frData[i * 4] = 210;
+      frData[i * 4 + 1] = 210;
+      frData[i * 4 + 2] = 210;
+      frData[i * 4 + 3] = 255;
+    }
+
+    // 왼쪽(x=6..18, y=15..45)에는 멀리서 색만 바뀐 벽 잡음 (깊이는 0.15 로 멀다)
+    for (let y = 15; y <= 45; y++) {
+      for (let x = 6; x <= 18; x++) {
+        const p = (y * bw + x) * 4;
+        frData[p] = 20;
+        frData[p + 1] = 80;
+        frData[p + 2] = 180;
+        frDepth[y * bw + x] = 0.15;
+      }
+    }
+
+    // 오른쪽(x=36..42, y=12..46)에는 배경과 똑같은 흰색(210,210,210) 연필 — 단 손과 같이 가까이(0.85)에 있음!
+    for (let y = 12; y <= 46; y++) {
+      for (let x = 36; x <= 42; x++) {
+        frDepth[y * bw + x] = 0.85;
+      }
+    }
+
+    const fakeHand = Array.from({ length: 21 }, (_, idx) => ({
+      x: (30 + (idx % 3)) / bw,
+      y: (24 + Math.floor(idx / 3) * 2) / bh,
+    }));
+    for (let y = 24; y <= 38; y++) {
+      for (let x = 28; x <= 33; x++) {
+        frDepth[y * bw + x] = 0.82;
+      }
+    }
+
+    const cut = extractObject(
+      { data: frData, width: bw, height: bh },
+      { data: bgData, width: bw, height: bh },
+      {
+        rows: 8,
+        hands: [fakeHand],
+        depth: { data: frDepth, width: bw, height: bh },
+        backgroundDepth: { data: bgDepth, width: bw, height: bh },
+      },
+    );
+    expect(cut).not.toBeNull();
+    expect(cut?.box).toEqual({ x0: 36, y0: 12, x1: 42, y1: 46 });
+  });
 });

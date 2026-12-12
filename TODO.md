@@ -7,6 +7,8 @@
 - [ ] 손 모양 동작을 실제 손으로 한 번 더 확인 (지금은 단위 테스트 11개로만 확인했다. 가짜 웹캠에는 손이 안 나온다)
 
 ## 끝난 것
+- [x] 영화 자비스 스타일 중저음 남성 AI 목소리 (신경망 남성 성우 `/api/tts` + Web Audio 바리톤·헬멧 금속 공명 DSP + 오프라인 남성 음성 선택 + 정중한 집사 말투 통일) — `api/tts.mjs`, `src/voice.ts`, `src/core/voicePick.ts`, `src/core/command.ts` (2026-12-12)
+- [x] AI 깊이 추정 기반 스캔 (Depth Anything V2 WebGPU/WASM 으로 픽셀별 실제 깊이 측정 → 전경 분리 및 3D 기울기·굴곡 메쉬 재구성) — `vision/depth.ts`, `core/depthMesh.ts`, `core/silhouette.ts` (2026-12-12)
 - [x] 손·얼굴 떨림 제거(One-Euro Filter) + 스캔 베스트 컷 + 공간 시차·투영 빛기둥·방 조명 동기화·주먹 공간 배치 — `core/smooth.ts`, `core/imagestats.ts`, `core/transform.ts`, `render/stage.ts` (2026-12-12)
 - [x] 스캔 품질 대폭 개선 (손 뼈대 기반 손 제거, 얼굴·몸통 회피, 그림자 억제, 3D용 경계 채움 불투명 텍스처로 구멍·색 변질 제거, 비대칭 실루엣 입체 3D + 사각 단면, 카드 모양 전환 및 X 삭제) — `core/silhouette.ts`, `core/mesh.ts`, `vision/scan.ts`, `render/stage.ts` (2026-12-12)
 - [x] 두 손으로 크기 조절(양손 집기 사이 거리) — `core/gesture.ts`

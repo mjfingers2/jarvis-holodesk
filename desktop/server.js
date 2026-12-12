@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
+import ttsHandler from '../api/tts.mjs';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -34,6 +35,10 @@ export function serveFolder(root) {
 }
 
 async function send(root, req, res) {
+  if ((req.url ?? '').startsWith('/api/tts')) {
+    await ttsHandler(req, res);
+    return;
+  }
   const path = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/');
   // 상위 폴더로 빠져나가지 못하게 막는다
   const safe = normalize(path).replace(/^(\.\.[/\\])+/, '');

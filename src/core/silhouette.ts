@@ -12,6 +12,13 @@ export interface Frame {
   readonly height: number;
 }
 
+export interface DepthMap {
+  /** 0.0(가장 멀리) ~ 1.0(가장 가까이). 길이 = width * height */
+  readonly data: Float32Array;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface Box {
   readonly x0: number;
   readonly y0: number;
@@ -69,6 +76,10 @@ export interface ExtractOptions {
   readonly dropShadow?: boolean;
   /** 잔 점과 뾰족한 가시를 다듬을지 (기본 true) */
   readonly smooth?: boolean;
+  /** AI 가 잰 현재 사진의 픽셀별 깊이 (클수록 카메라에 가까움) */
+  readonly depth?: DepthMap | null;
+  /** AI 가 잰 배경 사진의 깊이 */
+  readonly backgroundDepth?: DepthMap | null;
 }
 
 /** 손 뼈대 연결 (MediaPipe 21점) */
@@ -83,14 +94,14 @@ const HAND_BONES: readonly (readonly [number, number])[] = [
 /** 손가락 끝 점 번호 */
 const FINGERTIPS = [4, 8, 12, 16, 20];
 
-/** 살색인지 보는 규칙 (조명이 어두울 때도 잡히도록 YCbCr 근사 + RGB 함께 사용) */
+/** 살색인지 보는 규칙 (YCbCr 기반 — 노란색·주황색 물건은 살색으로 오해하지 않게 막는다) */
 function isSkin(r: number, g: number, b: number): boolean {
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
-  if (r > 80 && g > 30 && b > 15 && max - min > 12 && r > g && r > b && r - g > 10) return true;
+  if (r <= 60 || g <= 30 || max - min <= 12 || r <= g || r <= b) return false;
   const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
   const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-  return r > 55 && g > 35 && cr >= 133 && cr <= 173 && cb >= 77 && cb <= 127;
+  return cr >= 133 && cr <= 175 && cb >= 77 && cb <= 129;
 }
 
 /** 색 비율은 배경과 똑같은데 밝기만 살짝 어두워진 그림자인지 본다 */
@@ -166,6 +177,14 @@ export function extractObject(
   const hands = options.hands?.filter((h) => h.length >= 21) ?? [];
   const hasHands = hands.length > 0;
   const face = options.face ?? null;
+  const depth = options.depth && options.depth.width === width && options.depth.height === height ? options.depth : null;
+  const bgDepth =
+    options.backgroundDepth &&
+    options.backgroundDepth.width === width &&
+    options.backgroundDepth.height === height
+      ? options.backgroundDepth
+      : null;
+  const handDepth = depth && hasHands ? estimateHandDepth(hands, depth) : null;
 
   const gain = estimateExposureGain(frame, background);
   const changed = new Uint8Array(width * height);
@@ -178,8 +197,26 @@ export function extractObject(
     const bg = Math.min(255, (background.data[p + 1] ?? 0) * gain);
     const bb = Math.min(255, (background.data[p + 2] ?? 0) * gain);
     const diff = Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb);
-    if (diff < diffThreshold) continue;
-    if (dropShadow && isShadow(r, g, b, br, bg, bb, diff, diffThreshold)) continue;
+    const rgbHit = diff >= diffThreshold && !(dropShadow && isShadow(r, g, b, br, bg, bb, diff, diffThreshold));
+
+    let keep = rgbHit;
+    if (depth) {
+      const d = depth.data[i] ?? 0;
+      const dBg = bgDepth ? (bgDepth.data[i] ?? 0) : null;
+      if (handDepth !== null) {
+        // 손보다 훨씬 뒤에 있는 벽·내 몸통은 RGB 가 달라도 뺀다
+        if (d < handDepth - 0.19) {
+          keep = false;
+        } else if (!keep && d >= handDepth - 0.08 && (dBg === null || d - dBg > 0.08)) {
+          // 배경과 색이 비슷해도 손 근처 앞쪽 깊이에서 튀어나왔으면 물건으로 잡는다
+          keep = true;
+        }
+      } else if (!keep && dBg !== null && d - dBg > 0.14) {
+        keep = true;
+      }
+    }
+
+    if (!keep) continue;
     if (dropSkin && !hasHands && isSkin(r, g, b)) continue;
     changed[i] = 1;
   }
@@ -661,6 +698,27 @@ function toProfile(
   }
 
   return { radii, centers, aspect: boxHeight / boxWidth };
+}
+
+/** 손가락 마디들이 놓인 자리의 깊이 중앙값(0~1)을 구한다 */
+function estimateHandDepth(
+  hands: readonly (readonly HandLandmark[])[],
+  depth: DepthMap,
+): number | null {
+  const samples: number[] = [];
+  const probeIds = [0, 4, 5, 8, 9, 12, 16, 20];
+  for (const hand of hands) {
+    for (const id of probeIds) {
+      const p = hand[id];
+      if (!p) continue;
+      const x = Math.max(0, Math.min(depth.width - 1, Math.round(p.x * (depth.width - 1))));
+      const y = Math.max(0, Math.min(depth.height - 1, Math.round(p.y * (depth.height - 1))));
+      samples.push(depth.data[y * depth.width + x] ?? 0);
+    }
+  }
+  if (samples.length === 0) return null;
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor(samples.length / 2)] ?? null;
 }
 
 function smoothRows(values: Float32Array): void {
