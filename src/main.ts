@@ -11,6 +11,7 @@ import { fitGear, type FaceBox, type Gear } from './core/gear';
 import { addItem, applyPinch, createDesk, type Desk } from './core/desk';
 import { readPinch, type HandPoint, type PinchState } from './core/pinch';
 import { readTwoHands, twoHandDelta, type TwoHandState } from './core/gesture';
+import { emptyPoseState, trackPose, type HandAction, type HandPose, type PoseState } from './core/handpose';
 import {
   createTransform,
   dragTransform,
@@ -133,6 +134,8 @@ let wheelFromPinch = false;
 let wasPinching = false;
 let wasPinchingB = false;
 let twoHandBefore: TwoHandState = readTwoHands(null, null);
+let poseState: PoseState = emptyPoseState();
+let poseNow: HandPose = poseState.pose;
 let dragFrom: { x: number; y: number } | null = null;
 let holdAt = 0;
 let holdFrom = { x: 0, y: 0 };
@@ -323,7 +326,12 @@ function loop(now: number): void {
   wasPinchingB = pinchB?.pinching ?? false;
   pinch = pinchA;
 
+  const poseRead = trackPose(poseState, handA ?? [], now);
+  poseState = poseRead.state;
+  poseNow = poseRead.pose;
+
   const twoHand = readTwoHands(pinchA, pinchB);
+  if (poseRead.action && !twoHand.active) runGesture(poseRead.action);
   if (wheel.open && !wheelFromPinch) {
     aimAndPick(pinchA);
   } else if (twoHand.active) {
@@ -405,6 +413,7 @@ function rightReadouts(handCount: number): readonly Readout[] {
     { label: 'COLOR TEMP', value: light.kelvin > 0 ? `${light.kelvin} K` : '—' },
     { label: 'SOUND', value: mic ? `${sound}%` : '—', fill: sound / 100 },
     { label: 'TRACKED', value: `손 ${handCount} · 얼굴 ${face ? 1 : 0}` },
+    { label: 'GESTURE', value: SHAPE_LABEL[poseNow.shape] },
   ];
 }
 
@@ -415,6 +424,56 @@ function bottomReadouts(): readonly Readout[] {
     { label: 'OUTSIDE', value: weather?.label ?? '—' },
     { label: 'VIEW', value: MODE_LABEL[view.mode] },
   ];
+}
+
+const SHAPE_LABEL: Record<HandPose['shape'], string> = {
+  none: '—',
+  fist: '주먹',
+  open: '보자기',
+  point: '가리킴',
+  peace: '브이',
+  thumb: '엄지척',
+  other: '손',
+};
+
+/** 보기 방식을 쓸어넘길 순서 */
+const MODE_ORDER: readonly ViewMode[] = ['solid', 'wire', 'blueprint', 'xray'];
+
+/** 손 모양·동작 하나를 실제 명령으로 옮긴다. */
+function runGesture(action: HandAction): void {
+  switch (action) {
+    case 'swipeLeft':
+    case 'swipeRight':
+      setMode(nextMode(action === 'swipeRight' ? 1 : -1));
+      return;
+    case 'push':
+      if (view.explode === 0) toggleExplode();
+      return;
+    case 'pull':
+      if (view.explode > 0) toggleExplode();
+      return;
+    case 'grab':
+      showToast('주먹 — 홀로그램을 붙잡았어요');
+      return;
+    case 'release':
+      showToast('놓았어요');
+      return;
+    case 'pointHold':
+      if (!wheel.open) run('menu');
+      return;
+    case 'peaceHold':
+      run('scan');
+      return;
+    case 'thumbHold':
+      run('snapshot');
+      return;
+  }
+}
+
+function nextMode(step: number): ViewMode {
+  const at = MODE_ORDER.indexOf(view.mode);
+  const index = (at + step + MODE_ORDER.length) % MODE_ORDER.length;
+  return MODE_ORDER[index] ?? 'solid';
 }
 
 /** 착용 중인 장비들을 지금 손·얼굴 자리에 맞춘다. */

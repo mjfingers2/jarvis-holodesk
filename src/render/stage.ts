@@ -5,10 +5,15 @@
  */
 
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { Bounds, Mesh as HoloMesh, Part } from '../core/mesh';
 import { meshBounds } from '../core/mesh';
 import type { Transform } from '../core/transform';
 import { createGearLayer, type GearView } from './gearLayer';
+import { createDust } from './dust';
 
 export type ViewMode = 'solid' | 'wire' | 'blueprint' | 'xray';
 
@@ -36,6 +41,12 @@ export interface Stage {
 const EMPTY_BOUNDS: Bounds = { min: [0, 0, 0], max: [0, 0, 0] };
 /** 홀로그램이 "생겨나는" 데 걸리는 시간(초) */
 const MATERIALIZE_SECONDS = 0.9;
+/** 빛 번짐 세기 / 번지는 범위 / 이보다 밝은 곳만 번진다 */
+const BLOOM = { strength: 0.62, radius: 0.55, threshold: 0.5 };
+/** 이 fps 밑으로 떨어지면 빛 번짐을 끈다 (느린 기기에서 화면이 끊기지 않게) */
+const BLOOM_MIN_FPS = 26;
+/** fps 를 이만큼 지켜본 뒤에 끌지 말지 정한다 (초) */
+const BLOOM_WATCH_SECONDS = 2;
 
 interface PartView {
   readonly mesh: THREE.Mesh;
@@ -45,6 +56,19 @@ interface PartView {
   readonly index: number;
   /** 스캔한 사진. 없으면 단색으로 칠한다 */
   readonly photo: THREE.Texture | null;
+}
+
+/** GPU 없이 CPU 로 그리는 중인지. 그런 기기에서 빛 번짐은 너무 비싸다. */
+function isSoftwareGpu(renderer: THREE.WebGLRenderer): boolean {
+  try {
+    const gl = renderer.getContext();
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    if (!info) return false;
+    const name = String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL) ?? '');
+    return /swiftshader|llvmpipe|software|mesa offscreen/i.test(name);
+  } catch {
+    return false;
+  }
 }
 
 export function createStage(canvas: HTMLCanvasElement): Stage {
@@ -84,7 +108,25 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   scene.add(stand);
 
   const gearLayer = createGearLayer(scene, camera);
+  // 그래픽 카드 없이 CPU 로 그리는 브라우저에서는 빛 번짐·입자를 아예 안 만든다 (너무 비싸다).
+  const fancy = !isSoftwareGpu(renderer);
+  const dust = fancy ? createDust(scene) : null;
   let gear: readonly GearView[] = [];
+
+  // 빛 번짐(블룸): 밝은 부분을 번지게 해서 "빛나는 영상" 처럼 보이게 한다.
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(1, 1),
+    BLOOM.strength,
+    BLOOM.radius,
+    BLOOM.threshold,
+  );
+  composer.addPass(bloomPass);
+  composer.addPass(new OutputPass());
+  let bloomOn = fancy;
+  let watchedSeconds = 0;
+  let watchedFrames = 0;
 
   const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
   const revealPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
@@ -187,6 +229,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     const size = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2], 1e-3);
     fit = 1.6 / size;
     stand.visible = true;
+    dust?.burst();
     materializeLeft = MATERIALIZE_SECONDS;
     frameModel();
     paint();
@@ -295,6 +338,9 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     const w = canvas.clientWidth || 1;
     const h = canvas.clientHeight || 1;
     renderer.setSize(w, h, false);
+    composer.setSize(w, h);
+    // 빛 번짐은 흐릿한 효과라 절반 크기로 만들어도 똑같아 보이고 훨씬 싸다
+    bloomPass.setSize(Math.max(1, w / 2), Math.max(1, h / 2));
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
@@ -306,6 +352,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     lastAt = now;
 
     gearLayer.update(gear, now / 1000);
+    dust?.update(dt, views.length > 0 ? 1 : 0.3);
 
     if (materializeLeft > 0 && views.length > 0) {
       materializeLeft = Math.max(0, materializeLeft - dt);
@@ -315,7 +362,22 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       if (materializeLeft === 0) paint();
     }
 
-    renderer.render(scene, camera);
+    if (bloomOn) {
+      composer.render(dt);
+      // 느린 기기에서는 빛 번짐이 너무 비싸다. 2초 평균 fps 가 낮으면 끈다.
+      watchedSeconds += dt;
+      watchedFrames++;
+      if (watchedSeconds >= BLOOM_WATCH_SECONDS) {
+        if (watchedFrames / watchedSeconds < BLOOM_MIN_FPS) {
+          bloomOn = false;
+          console.info('빛 번짐을 껐어요 (화면이 느려서).');
+        }
+        watchedSeconds = 0;
+        watchedFrames = 0;
+      }
+    } else {
+      renderer.render(scene, camera);
+    }
   }
 
   resize();
@@ -334,6 +396,8 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       cancelAnimationFrame(frame);
       clear();
       gearLayer.dispose();
+      dust?.dispose();
+      composer.dispose();
       renderer.dispose();
     },
   };
