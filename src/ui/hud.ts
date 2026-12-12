@@ -8,6 +8,11 @@ import type { Desk } from '../core/desk';
 import type { HandPoint, PinchState } from '../core/pinch';
 import type { Wheel, WheelItem } from '../core/wheel';
 
+export interface ScanPreview {
+  /** 0~1 정규화 상자. 못 찾았으면 null */
+  readonly box: { readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number } | null;
+}
+
 export interface HudView {
   readonly width: number;
   readonly height: number;
@@ -17,6 +22,8 @@ export interface HudView {
   readonly desk: Desk;
   /** 스캔 남은 초. 없으면 null */
   readonly countdown: number | null;
+  /** 스캔 중 실시간 인식 대상 미리보기. 없으면 null */
+  readonly scanPreview?: ScanPreview | null;
   /** 둥근 메뉴. 안 떠 있으면 null */
   readonly wheel: Wheel | null;
   readonly wheelItems: readonly WheelItem[];
@@ -47,7 +54,10 @@ export function drawHud(ctx: CanvasRenderingContext2D, view: HudView): void {
   if (view.sizeLabel) drawSize(ctx, view.sizeLabel, w, h);
   if (view.wheel?.open) drawWheel(ctx, view.wheel, view.wheelItems, w, h);
   if (view.pinch) drawCursor(ctx, view.pinch, w, h);
-  if (view.countdown !== null) drawCountdown(ctx, view.countdown, w, h);
+  if (view.countdown !== null) {
+    drawCountdown(ctx, view.countdown, w, h);
+    if (view.scanPreview) drawScanPreview(ctx, view.scanPreview, w, h);
+  }
 }
 
 /** 단면을 자르는 높이에 가로선 하나 */
@@ -292,6 +302,34 @@ function drawCountdown(ctx: CanvasRenderingContext2D, seconds: number, w: number
   ctx.shadowBlur = 0;
   ctx.font = `${Math.round(Math.min(w, h) * 0.026)}px ui-monospace, monospace`;
   ctx.fillText('물건을 틀 안에 들고 잠깐 멈추세요', w / 2, y0 + bh + 22);
+  ctx.restore();
+}
+
+function drawScanPreview(ctx: CanvasRenderingContext2D, preview: ScanPreview, w: number, h: number): void {
+  ctx.save();
+  ctx.font = `700 ${Math.round(Math.min(w, h) * 0.024)}px ui-monospace, monospace`;
+  ctx.textAlign = 'center';
+  if (preview.box) {
+    const x = preview.box.x0 * w;
+    const y = preview.box.y0 * h;
+    const bw = (preview.box.x1 - preview.box.x0) * w;
+    const bh = (preview.box.y1 - preview.box.y0) * h;
+    ctx.strokeStyle = '#7bffb8';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 4]);
+    ctx.shadowColor = '#7bffb8';
+    ctx.shadowBlur = 12;
+    ctx.strokeRect(x, y, bw, bh);
+    ctx.fillStyle = '#7bffb8';
+    ctx.shadowBlur = 0;
+    ctx.textBaseline = 'bottom';
+    const labelX = Math.min(w - 54, Math.max(54, x + bw / 2));
+    ctx.fillText('물건 인식됨', labelX, Math.max(22, y - 6));
+  } else {
+    ctx.fillStyle = '#ff9c7a';
+    ctx.textBaseline = 'top';
+    ctx.fillText('물건 찾는 중… (안 잡히면 배경 다시 찍기)', w / 2, h * 0.14);
+  }
   ctx.restore();
 }
 

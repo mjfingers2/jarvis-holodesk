@@ -1,7 +1,8 @@
 /**
- * 웹캠 사진에서 "손·얼굴·그림자는 빼고 물건만" 오려 낸다.
- * 물건을 놓기 전에 찍어 둔 배경 사진과 비교해서 달라진 부분을 찾고,
- * 손 뼈대·얼굴 위치·색차(그림자 제거)·모폴로지 다듬기를 거쳐 가장 알맞은 물건 덩어리 하나를 남긴다.
+ * 웹캠 사진에서 "손·얼굴·그림자·조명 변화는 빼고 물건만" 오려 낸다.
+ * - 자동 노출 보정으로 웹캠 밝기 변화를 상쇄한다.
+ * - 손 뼈대에서 추출한 실제 손 색깔과 이어진 부분만 손으로 빼고, 손 자리가 구멍으로 다시 채워지지 않게 막는다.
+ * - 연필처럼 가늘고 긴 물건도 끊어지지 않게 보존한다.
  * 밖에서 쓰는 것: extractObject 하나.
  */
 
@@ -60,7 +61,7 @@ export interface ExtractOptions {
   readonly rows?: number;
   /** 전체 넓이의 이 비율보다 작으면 물건이 아니라고 본다 */
   readonly minArea?: number;
-  /** 거울 반전을 마친 손 점들 (0~1 좌표). 있으면 손 뼈대와 이어진 살색만 빼고 손 근처 물건을 우선 고른다 */
+  /** 거울 반전을 마친 손 점들 (0~1 좌표). 있으면 손 뼈대와 이어진 손만 빼고 손 근처 물건을 우선 고른다 */
   readonly hands?: readonly (readonly HandLandmark[])[];
   /** 거울 반전을 마친 얼굴 상자 (0~1 좌표). 있으면 얼굴과 몸통을 피한다 */
   readonly face?: FaceRegion | null;
@@ -87,7 +88,6 @@ function isSkin(r: number, g: number, b: number): boolean {
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   if (r > 80 && g > 30 && b > 15 && max - min > 12 && r > g && r > b && r - g > 10) return true;
-  // 어두운 실내 조명용 약간 완화된 조건
   const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
   const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
   return r > 55 && g > 35 && cr >= 133 && cr <= 173 && cb >= 77 && cb <= 127;
@@ -114,7 +114,35 @@ function isShadow(
     Math.abs(r * invS - br * invB) +
     Math.abs(g * invS - bg * invB) +
     Math.abs(b * invS - bb * invB);
-  return chroma < 0.085 && diff < diffThreshold * 2.4;
+  return chroma < 0.09 && diff < diffThreshold * 2.5;
+}
+
+/**
+ * 웹캠 자동 노출 때문에 화면 전체 밝기가 같이 변한 비율을 추정한다.
+ * 변화가 작은 배경 픽셀들(하위 50%)만 골라 중앙값 배율을 쓴다.
+ */
+function estimateExposureGain(frame: Frame, background: Frame): number {
+  const total = frame.width * frame.height;
+  if (total < 1600) return 1;
+  const step = Math.max(1, Math.floor(total / 450));
+  const samples: { diff: number; ratio: number }[] = [];
+
+  for (let i = 0; i < total; i += step) {
+    const p = i * 4;
+    const fSum = (frame.data[p] ?? 0) + (frame.data[p + 1] ?? 0) + (frame.data[p + 2] ?? 0);
+    const bSum =
+      (background.data[p] ?? 0) + (background.data[p + 1] ?? 0) + (background.data[p + 2] ?? 0);
+    if (bSum < 60 || fSum < 30) continue;
+    const ratio = fSum / bSum;
+    samples.push({ diff: Math.abs(ratio - 1), ratio });
+  }
+  if (samples.length < 30) return 1;
+  samples.sort((a, b) => a.diff - b.diff);
+  const half = samples.slice(0, Math.max(10, Math.floor(samples.length * 0.45)));
+  half.sort((a, b) => a.ratio - b.ratio);
+  const median = half[Math.floor(half.length / 2)]?.ratio ?? 1;
+  if (Math.abs(median - 1) < 0.04) return 1;
+  return Math.min(1.38, Math.max(0.72, median));
 }
 
 /**
@@ -133,47 +161,45 @@ export function extractObject(
   const dropShadow = options.dropShadow ?? true;
   const smooth = options.smooth ?? true;
   const rows = options.rows ?? 64;
-  const minArea = options.minArea ?? 0.004;
+  // 연필처럼 가늘고 긴 물건도 잡히도록 기본 최소 면적을 조금 낮춘다
+  const minArea = options.minArea ?? 0.0022;
   const hands = options.hands?.filter((h) => h.length >= 21) ?? [];
   const hasHands = hands.length > 0;
   const face = options.face ?? null;
 
+  const gain = estimateExposureGain(frame, background);
   const changed = new Uint8Array(width * height);
   for (let i = 0; i < changed.length; i++) {
     const p = i * 4;
     const r = frame.data[p] ?? 0;
     const g = frame.data[p + 1] ?? 0;
     const b = frame.data[p + 2] ?? 0;
-    const br = background.data[p] ?? 0;
-    const bg = background.data[p + 1] ?? 0;
-    const bb = background.data[p + 2] ?? 0;
+    const br = Math.min(255, (background.data[p] ?? 0) * gain);
+    const bg = Math.min(255, (background.data[p + 1] ?? 0) * gain);
+    const bb = Math.min(255, (background.data[p + 2] ?? 0) * gain);
     const diff = Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb);
     if (diff < diffThreshold) continue;
     if (dropShadow && isShadow(r, g, b, br, bg, bb, diff, diffThreshold)) continue;
-    // 손 뼈대 정보가 없을 때만 화면 전체에서 살색을 바로 뺀다.
-    // 손 뼈대 정보가 있으면 아래에서 "손 뼈대에서 이어진 살색"만 빼서 살구·주황색 물건을 보호한다.
     if (dropSkin && !hasHands && isSkin(r, g, b)) continue;
     changed[i] = 1;
   }
 
-  if (dropSkin && hasHands) {
-    removeTrackedHands(changed, frame.data, width, height, hands);
-  }
+  const handMask =
+    dropSkin && hasHands
+      ? removeTrackedHands(changed, frame.data, width, height, hands)
+      : null;
+
   if (face) {
     suppressFaceArea(changed, width, height, face, hands);
   }
 
   if (smooth) {
     despeckle(changed, width, height);
-    if (width >= 160 && height >= 120) {
-      dilateOrErode(changed, width, height, true);
-      dilateOrErode(changed, width, height, false);
-    }
   }
 
   const blob = pickBestBlob(changed, width, height, hands, face);
   if (blob === null) return null;
-  const mask = fillHoles(blob, width, height);
+  const mask = fillHoles(blob, width, height, handMask);
 
   let pixels = 0;
   let x0 = width;
@@ -204,8 +230,9 @@ export function extractObject(
 }
 
 /**
- * 손 뼈대(선분·손바닥) 위를 지우고, 그 점에서 이어진 살색(손가락·손목·팔)만 따라가며 지운다.
- * 덕분에 물건이 살구색·주황색·나무색이어도 손과 분리돼 있으면 지워지지 않는다.
+ * 손 뼈대·손바닥·손목 아래 팔뚝 위를 지우고, 손 뼈대에서 뽑은 실제 손 색깔과
+ * 가까운 이웃 살색(손가락 살집)까지만 제한된 거리로 지운다.
+ * 지워진 손 마스크(handMask)를 돌려줘서 fillHoles 가 손 자리를 구멍으로 다시 채우지 않게 막는다.
  */
 function removeTrackedHands(
   changed: Uint8Array,
@@ -213,17 +240,20 @@ function removeTrackedHands(
   width: number,
   height: number,
   hands: readonly (readonly HandLandmark[])[],
-): void {
+): Uint8Array {
   const handMask = new Uint8Array(changed.length);
-  const queue: number[] = [];
+  const queue: { idx: number; dist: number; maxDist: number; sr: number; sg: number; sb: number }[] = [];
 
   for (const hand of hands) {
     const wrist = hand[0];
     const mid = hand[9];
     if (!wrist || !mid) continue;
     const palmPx = Math.hypot((mid.x - wrist.x) * width, (mid.y - wrist.y) * height);
-    const radius = Math.max(3, Math.round(palmPx * 0.14));
+    const radius = Math.max(3, Math.round(palmPx * 0.2));
+    const maxExpand = Math.max(4, Math.round(palmPx * 0.22));
 
+    // 손바닥 중심 뼈대 근처에서 실제 손 색 평균을 구한다
+    const seedIndices: number[] = [];
     for (const [a, b] of HAND_BONES) {
       const pa = hand[a];
       const pb = hand[b];
@@ -237,37 +267,97 @@ function removeTrackedHands(
         pb.x * width,
         pb.y * height,
         radius,
-        queue,
+        seedIndices,
       );
     }
 
-    // 손바닥 안쪽 중심도 시드로 찍는다
     const cx = ((wrist.x + mid.x) / 2) * width;
     const cy = ((wrist.y + mid.y) / 2) * height;
-    stampDisc(handMask, width, height, cx, cy, Math.max(4, Math.round(palmPx * 0.25)), queue);
+    stampDisc(handMask, width, height, cx, cy, Math.max(4, Math.round(palmPx * 0.28)), seedIndices);
+
+    // 손목 아래 팔뚝 연장선(손바닥 길이만큼 아래로)도 지운다
+    const fx = wrist.x * width + (wrist.x - mid.x) * width * 0.9;
+    const fy = wrist.y * height + (wrist.y - mid.y) * height * 0.9;
+    stampSegment(
+      handMask,
+      width,
+      height,
+      wrist.x * width,
+      wrist.y * height,
+      fx,
+      fy,
+      Math.max(4, Math.round(palmPx * 0.3)),
+      seedIndices,
+    );
+
+    // 손 뼈대 위의 실제 피부색 평균 계산
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    let sCount = 0;
+    for (const idx of seedIndices) {
+      const p = idx * 4;
+      const r = data[p] ?? 0;
+      const g = data[p + 1] ?? 0;
+      const b = data[p + 2] ?? 0;
+      if (isSkin(r, g, b)) {
+        sr += r;
+        sg += g;
+        sb += b;
+        sCount++;
+      }
+    }
+    const hasSkinSample = sCount > 0;
+    const avgR = hasSkinSample ? sr / sCount : 0;
+    const avgG = hasSkinSample ? sg / sCount : 0;
+    const avgB = hasSkinSample ? sb / sCount : 0;
+
+    for (const idx of seedIndices) {
+      changed[idx] = 0;
+      queue.push({ idx, dist: 0, maxDist: maxExpand, sr: avgR, sg: avgG, sb: avgB });
+    }
   }
 
-  // 시드(손 뼈대)는 무조건 지우고, 그 주변에 맞닿은 살색 픽셀도 최대 손바닥 2배 거리 안쪽에서 지운다.
   for (let head = 0; head < queue.length; head++) {
-    const i = queue[head] as number;
-    changed[i] = 0;
-    const x = i % width;
-    const y = (i - x) / width;
+    const cur = queue[head]!;
+    if (cur.dist >= cur.maxDist) continue;
+    const x = cur.idx % width;
+    const y = (cur.idx - x) / width;
     const neighbors = [
-      x > 0 ? i - 1 : -1,
-      x < width - 1 ? i + 1 : -1,
-      y > 0 ? i - width : -1,
-      y < height - 1 ? i + width : -1,
+      x > 0 ? cur.idx - 1 : -1,
+      x < width - 1 ? cur.idx + 1 : -1,
+      y > 0 ? cur.idx - width : -1,
+      y < height - 1 ? cur.idx + width : -1,
     ];
     for (const j of neighbors) {
       if (j < 0 || handMask[j] === 1 || changed[j] === 0) continue;
       const p = j * 4;
-      if (isSkin(data[p] ?? 0, data[p + 1] ?? 0, data[p + 2] ?? 0)) {
-        handMask[j] = 1;
-        queue.push(j);
+      const r = data[p] ?? 0;
+      const g = data[p + 1] ?? 0;
+      const b = data[p + 2] ?? 0;
+      const skinMatch = isSkin(r, g, b);
+      // 손가락 가장자리 2px 이내의 어두운 그림자·모션 블러 테두리는 껍질이 남지 않게 같이 벗긴다
+      const darkRim = cur.dist < 2 && Math.max(r, g, b) <= 65 && Math.max(r, g, b) - Math.min(r, g, b) <= 18;
+      if (!skinMatch && !darkRim) continue;
+      // 실제 손 색깔 샘플이 있으면 비슷한 피부색만 지워 노란·주황 연필을 보호한다
+      if (skinMatch && cur.sr > 0) {
+        const colorDist = Math.abs(r - cur.sr) + Math.abs(g - cur.sg) + Math.abs(b - cur.sb);
+        if (colorDist > 110) continue;
       }
+      handMask[j] = 1;
+      changed[j] = 0;
+      queue.push({
+        idx: j,
+        dist: cur.dist + 1,
+        maxDist: cur.maxDist,
+        sr: cur.sr,
+        sg: cur.sg,
+        sb: cur.sb,
+      });
     }
   }
+
+  return handMask;
 }
 
 function stampSegment(
@@ -279,12 +369,12 @@ function stampSegment(
   x1: number,
   y1: number,
   radius: number,
-  queue: number[],
+  out: number[],
 ): void {
-  const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / Math.max(1, radius * 0.5)));
+  const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / Math.max(1, radius * 0.45)));
   for (let s = 0; s <= steps; s++) {
     const t = s / steps;
-    stampDisc(mask, width, height, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, radius, queue);
+    stampDisc(mask, width, height, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, radius, out);
   }
 }
 
@@ -295,7 +385,7 @@ function stampDisc(
   cx: number,
   cy: number,
   radius: number,
-  queue: number[],
+  out: number[],
 ): void {
   const r2 = radius * radius;
   const xMin = Math.max(0, Math.floor(cx - radius));
@@ -310,7 +400,7 @@ function stampDisc(
       const idx = y * width + x;
       if (mask[idx] === 0) {
         mask[idx] = 1;
-        queue.push(idx);
+        out.push(idx);
       }
     }
   }
@@ -360,7 +450,7 @@ function nearAnyFingertip(
 }
 
 /**
- * 직사각형 모서리(이웃 3개)는 건드리지 않고, 1픽셀 가시(이웃 2개 이하)와 1픽셀 구멍(이웃 6개 이상)만 다듬는다.
+ * 가느다란 연필·직사각형 모서리는 건드리지 않고, 고립 점·1픽셀 가시(이웃 1개 이하)와 1픽셀 구멍(이웃 6개 이상)만 다듬는다.
  */
 function despeckle(mask: Uint8Array, width: number, height: number): void {
   const copy = mask.slice();
@@ -376,28 +466,8 @@ function despeckle(mask: Uint8Array, width: number, height: number): void {
         (copy[i + width - 1] ?? 0) +
         (copy[i + width] ?? 0) +
         (copy[i + width + 1] ?? 0);
-      if (copy[i] === 1 && neighbors <= 2) mask[i] = 0;
+      if (copy[i] === 1 && neighbors <= 1) mask[i] = 0;
       else if (copy[i] === 0 && neighbors >= 6) mask[i] = 1;
-    }
-  }
-}
-
-function dilateOrErode(mask: Uint8Array, width: number, height: number, dilate: boolean): void {
-  const copy = mask.slice();
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
-      const i = y * width + x;
-      if (dilate) {
-        if (copy[i] === 1) continue;
-        if (copy[i - 1] === 1 || copy[i + 1] === 1 || copy[i - width] === 1 || copy[i + width] === 1) {
-          mask[i] = 1;
-        }
-      } else {
-        if (copy[i] === 0) continue;
-        if (copy[i - 1] === 0 || copy[i + 1] === 0 || copy[i - width] === 0 || copy[i + width] === 0) {
-          mask[i] = 0;
-        }
-      }
     }
   }
 }
@@ -419,7 +489,6 @@ function pickBestBlob(
   let bestScore = -1;
   let next = 0;
 
-  // 손가락 끝의 화면 픽셀 좌표 모음 (물건이 손 바로 옆에 있는지 재는 용도)
   const tips: { x: number; y: number }[] = [];
   for (const hand of hands) {
     for (const idx of FINGERTIPS) {
@@ -447,7 +516,7 @@ function pickBestBlob(
       sumX += x;
       sumY += y;
 
-      if (tips.length > 0 && size % 4 === 1) {
+      if (tips.length > 0 && size % 2 === 1) {
         for (const t of tips) {
           const d = Math.hypot(x - t.x, y - t.y);
           if (d < minTipDist) minTipDist = d;
@@ -468,24 +537,20 @@ function pickBestBlob(
     }
 
     let score = size;
-    // 손이 보이면 손가락 끝 근처에 있는 덩어리에 큰 가산점을 준다.
     if (tips.length > 0) {
       const normDist = minTipDist / Math.max(width, height);
-      const proximity = Math.exp(-normDist * 9);
-      score *= 0.25 + 4.5 * proximity;
+      const proximity = Math.exp(-normDist * 10);
+      score *= 0.2 + 5.0 * proximity;
     }
-    // 사람 얼굴 아래 몸통 기둥을 크게 덮고 손과 멀면 점수를 깎는다.
     if (face && size > 0) {
       const ratio = bodyOverlap / size;
       if (ratio > 0.55 && minTipDist > Math.max(width, height) * 0.08) {
-        score *= 0.2;
+        score *= 0.18;
       }
     }
-    // 화면 절반 이상을 덮는 거대한 덩어리는 조명이 통째로 변한 것일 확률이 높다.
     if (size > totalPixels * 0.65) {
-      score *= 0.3;
+      score *= 0.25;
     }
-    // 화면 가운데 쪽에 있을수록 조금 우대
     if (size > 0) {
       const cx = sumX / size / width - 0.5;
       const cy = sumY / size / height - 0.5;
@@ -513,9 +578,14 @@ function pickBestBlob(
 
 /**
  * 물건 안쪽에 생긴 구멍(반사·어두운 무늬 때문에 안 잡힌 점)을 메운다.
- * 테두리에서 바깥쪽으로 번져 들어가 닿지 못한 빈칸이 곧 구멍이다.
+ * 단, 손이 있던 자리(blocked)는 절대 구멍으로 다시 채우지 않는다.
  */
-function fillHoles(mask: Uint8Array, width: number, height: number): Uint8Array {
+function fillHoles(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  blocked: Uint8Array | null = null,
+): Uint8Array {
   const outside = new Uint8Array(mask.length);
   const stack: number[] = [];
 
@@ -544,7 +614,10 @@ function fillHoles(mask: Uint8Array, width: number, height: number): Uint8Array 
   }
 
   const filled = new Uint8Array(mask.length);
-  for (let i = 0; i < mask.length; i++) filled[i] = mask[i] === 1 || outside[i] === 0 ? 1 : 0;
+  for (let i = 0; i < mask.length; i++) {
+    if (blocked && blocked[i] === 1) continue;
+    filled[i] = mask[i] === 1 || outside[i] === 0 ? 1 : 0;
+  }
   return filled;
 }
 
@@ -590,7 +663,6 @@ function toProfile(
   return { radii, centers, aspect: boxHeight / boxWidth };
 }
 
-/** 3줄 미디언 → 3줄 가중 평균으로 뾰족하게 튄 계단을 매끈하게 정리한다 */
 function smoothRows(values: Float32Array): void {
   const n = values.length;
   const med = new Float32Array(n);

@@ -61,8 +61,10 @@ export function scanObject(
   });
   if (!cutout) return null;
 
-  const { symmetric, squareness } = isSymmetricCutout(cutout);
-  const shape: ScanShape = options.shape ?? (symmetric ? 'revolve' : 'inflate');
+  const { squareness } = isSymmetricCutout(cutout);
+  // 기본은 항상 실루엣 그대로 입체 3D (연필 등이 항아리로 변형되지 않게).
+  // 원통형은 카드의 '원통' 전환 또는 "옆면도" 촬영 시 쓴다.
+  const shape: ScanShape = options.shape ?? 'inflate';
   const { cardUrl, meshUrl } = renderTextures(frame, cutout);
 
   return {

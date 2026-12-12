@@ -110,31 +110,49 @@ export function revolve(
  * 비대칭 물건·스마트폰·가위·인형 등도 실루엣과 사진 색이 망가지지 않는다.
  * 가로 폭은 1, 세로는 box 비율(aspect), 바닥이 y=0.
  */
-export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols = 56, rows = 72): Mesh {
+export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols?: number, rows?: number): Mesh {
   const { box, mask, width } = cutout;
   const bw = Math.max(1, box.x1 - box.x0 + 1);
   const bh = Math.max(1, box.y1 - box.y0 + 1);
+  const gridCols = cols ?? Math.min(88, Math.max(56, Math.round(bw * 0.85)));
+  const gridRows = rows ?? Math.min(88, Math.max(56, Math.round(bh * 0.85)));
   const aspect = bh / bw;
-  if (cols < 4 || rows < 4 || cutout.pixels === 0) return emptyMesh();
+  if (gridCols < 4 || gridRows < 4 || cutout.pixels === 0) return emptyMesh();
 
-  // 각 격자 칸이 물체 안쪽인지 판정
-  const cellInside = new Uint8Array(cols * rows);
+  // 각 격자 칸이 물체 안쪽인지 판정 (중심점이 1 이거나 칸 면적 30% 이상이 물체면 안쪽 — 연필도 안 끊김)
+  const cellInside = new Uint8Array(gridCols * gridRows);
   let anyInside = false;
-  for (let cy = 0; cy < rows; cy++) {
-    const py = Math.min(box.y1, box.y0 + Math.floor(((cy + 0.5) * bh) / rows));
-    for (let cx = 0; cx < cols; cx++) {
-      const px = Math.min(box.x1, box.x0 + Math.floor(((cx + 0.5) * bw) / cols));
-      if (mask[py * width + px] === 1) {
-        cellInside[cy * cols + cx] = 1;
+  for (let cy = 0; cy < gridRows; cy++) {
+    const y0 = box.y0 + Math.floor((cy * bh) / gridRows);
+    const y1 = Math.min(box.y1, Math.max(y0, box.y0 + Math.floor(((cy + 1) * bh) / gridRows) - 1));
+    const pyMid = Math.min(box.y1, box.y0 + Math.floor(((cy + 0.5) * bh) / gridRows));
+    for (let cx = 0; cx < gridCols; cx++) {
+      const x0 = box.x0 + Math.floor((cx * bw) / gridCols);
+      const x1 = Math.min(box.x1, Math.max(x0, box.x0 + Math.floor(((cx + 1) * bw) / gridCols) - 1));
+      const pxMid = Math.min(box.x1, box.x0 + Math.floor(((cx + 0.5) * bw) / gridCols));
+      let on = mask[pyMid * width + pxMid] === 1;
+      if (!on) {
+        let hits = 0;
+        let total = 0;
+        for (let py = y0; py <= y1; py++) {
+          for (let px = x0; px <= x1; px++) {
+            total++;
+            if (mask[py * width + px] === 1) hits++;
+          }
+        }
+        on = hits > 0 && hits * 3 >= total;
+      }
+      if (on) {
+        cellInside[cy * gridCols + cx] = 1;
         anyInside = true;
       }
     }
   }
   if (!anyInside) return emptyMesh();
 
-  // 꼭짓점 (cols+1) * (rows+1) 에서 바깥 경계까지의 최단 거리 계산 (BFS)
-  const vxCount = cols + 1;
-  const vyCount = rows + 1;
+  // 꼭짓점 (gridCols+1) * (gridRows+1) 에서 바깥 경계까지의 최단 거리 계산 (BFS)
+  const vxCount = gridCols + 1;
+  const vyCount = gridRows + 1;
   const totalVerts = vxCount * vyCount;
   const dist = new Float32Array(totalVerts).fill(-1);
   const queue: number[] = [];
@@ -147,9 +165,9 @@ export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols = 56, rows =
         for (const dx of [-1, 0]) {
           const cx = gx + dx;
           const cy = gy + dy;
-          if (cx < 0 || cx >= cols || cy < 0 || cy >= rows) {
+          if (cx < 0 || cx >= gridCols || cy < 0 || cy >= gridRows) {
             touchesOut = true;
-          } else if (cellInside[cy * cols + cx] === 1) {
+          } else if (cellInside[cy * gridCols + cx] === 1) {
             touchesIn = true;
           } else {
             touchesOut = true;
@@ -171,9 +189,9 @@ export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols = 56, rows =
     const nextDist = (dist[vi] ?? 0) + 1;
     const neighbors = [
       gx > 0 ? vi - 1 : -1,
-      gx < cols ? vi + 1 : -1,
+      gx < gridCols ? vi + 1 : -1,
       gy > 0 ? vi - vxCount : -1,
-      gy < rows ? vi + vxCount : -1,
+      gy < gridRows ? vi + vxCount : -1,
     ];
     for (const ni of neighbors) {
       if (ni < 0 || (dist[ni] ?? -1) >= 0) continue;
@@ -184,8 +202,8 @@ export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols = 56, rows =
 
   for (let pass = 0; pass < 2; pass++) {
     const prev = dist.slice();
-    for (let gy = 1; gy < rows; gy++) {
-      for (let gx = 1; gx < cols; gx++) {
+    for (let gy = 1; gy < gridRows; gy++) {
+      for (let gx = 1; gx < gridCols; gx++) {
         const vi = gy * vxCount + gx;
         if ((prev[vi] ?? 0) <= 0) continue;
         dist[vi] =
@@ -205,11 +223,12 @@ export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols = 56, rows =
     if (d > maxDist) maxDist = d;
   }
 
-  const bevel = Math.max(2, Math.min(maxDist, Math.min(cols, rows) * 0.3));
-  const halfDepth = Math.min(maxDepth, Math.max(0.1, Math.min(1, aspect) * 0.28)) * 0.5;
+  const bevel = Math.max(1.5, Math.min(maxDist, Math.min(gridCols, gridRows) * 0.3));
+  // 얇은 물건(연필 등)은 실제 굵기에 맞게 얇고 둥글게, 넓은 물건은 볼록하게 두께를 잡는다
+  const bodyRatio = clamp01((maxDist / Math.max(1, gridCols)) * 2.4);
+  const halfDepth = Math.min(maxDepth * 0.5, Math.max(0.035, bodyRatio * maxDepth * 0.5));
 
-  // 앞면(0 .. totalVerts-1) 과 뒷면(totalVerts .. 2*totalVerts-1) 점 생성
-  // 경계점(dist === 0)은 z=0 이라서 앞·뒤가 딱 맞물려 닫힌 덩어리가 된다.
+  // 앞면과 뒷면 점 생성 (경계점 dist === 0 은 z=0 이라 앞·뒤가 딱 맞물림)
   const usedFront = new Int32Array(totalVerts).fill(-1);
   const usedBack = new Int32Array(totalVerts).fill(-1);
   const positions: number[] = [];
@@ -223,36 +242,33 @@ export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols = 56, rows =
     const gy = (vi - gx) / vxCount;
     const d = Math.max(0, dist[vi] ?? 0);
     const t = clamp01(d / bevel);
-    // 원호(둥근 베벨) + 안쪽 살짝 볼록한 느낌
     const dome = Math.sqrt(Math.max(0, 1 - (1 - t) * (1 - t)));
-    const extra = 0.18 * clamp01(d / maxDist);
+    const extra = 0.16 * clamp01(d / maxDist);
     const z = (front ? 1 : -1) * halfDepth * (dome * 0.85 + extra);
 
-    const x = gx / cols - 0.5;
-    const y = (1 - gy / rows) * aspect;
+    const x = gx / gridCols - 0.5;
+    const y = (1 - gy / gridRows) * aspect;
     const idx = positions.length / 3;
     positions.push(x, y, z);
-    uvs.push(clampRange(gx / cols, 0.005, 0.995), clampRange(gy / rows, 0.005, 0.995));
+    uvs.push(clampRange(gx / gridCols, 0.005, 0.995), clampRange(gy / gridRows, 0.005, 0.995));
     table[vi] = idx;
     return idx;
   };
 
-  for (let cy = 0; cy < rows; cy++) {
-    for (let cx = 0; cx < cols; cx++) {
-      if (cellInside[cy * cols + cx] !== 1) continue;
+  for (let cy = 0; cy < gridRows; cy++) {
+    for (let cx = 0; cx < gridCols; cx++) {
+      if (cellInside[cy * gridCols + cx] !== 1) continue;
       const v00 = cy * vxCount + cx;
       const v10 = v00 + 1;
       const v01 = v00 + vxCount;
       const v11 = v01 + 1;
 
-      // 앞면 (+z, 반시계)
       const f00 = getVertex(v00, true);
       const f10 = getVertex(v10, true);
       const f01 = getVertex(v01, true);
       const f11 = getVertex(v11, true);
       indices.push(f00, f01, f10, f10, f01, f11);
 
-      // 뒷면 (-z, 시계 방향 반전)
       const b00 = getVertex(v00, false);
       const b10 = getVertex(v10, false);
       const b01 = getVertex(v01, false);

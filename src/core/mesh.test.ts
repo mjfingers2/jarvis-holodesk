@@ -151,4 +151,15 @@ describe('inflateCutout & symmetry', () => {
     });
     expect(isSymmetricCutout(bottle).symmetric).toBe(true);
   });
+
+  it('가느다란 연필 실루엣을 입체화해도 중간이 끊기지 않고 얇은 두께로 나온다', () => {
+    const pencil = makeCutout((fr) => {
+      fillRect(fr, 18, 2, 21, 37); // 폭 4, 높이 36
+    });
+    const mesh = inflateCutout(pencil);
+    const bounds = meshBounds(mesh);
+    expect(mesh.positions.length).toBeGreaterThan(0);
+    expect(bounds.max[1] - bounds.min[1]).toBeCloseTo(36 / 4, 1);
+    expect(bounds.max[2]).toBeLessThan(0.2);
+  });
 });

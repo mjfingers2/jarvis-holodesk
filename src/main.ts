@@ -26,6 +26,7 @@ import { measure, type Size } from './core/measure';
 import { measureBody, MATERIALS, type Body } from './core/volume';
 import { measureMotion, sampleHand, type HandSample, type Motion } from './core/telemetry';
 import { pickSharpestFrame, readLight, type Light } from './core/imagestats';
+import { extractObject } from './core/silhouette';
 import { createSmoother, smoothFace, smoothHands } from './core/smooth';
 import { bakeParts, stackPlan, type Part } from './core/mesh';
 import { toGLB } from './core/glb';
@@ -41,7 +42,7 @@ import { askJarvis, hasKey, setKey } from './ask';
 import { isDesktop, onDesktopVoice, runJob, saveContacts } from './desktopBridge';
 import { createStage, type Stage, type ViewMode, type ViewOptions } from './render/stage';
 import type { GearView } from './render/gearLayer';
-import { drawHud } from './ui/hud';
+import { drawHud, type ScanPreview } from './ui/hud';
 import { drawInstruments, type Readout } from './ui/instruments';
 import { createVoice } from './voice';
 import { isNativeApp, startNativeListening } from './mobileVoice';
@@ -148,6 +149,9 @@ let holdAt = 0;
 let holdFrom = { x: 0, y: 0 };
 let countdown: number | null = null;
 let countdownTimer: number | null = null;
+let previewCheckedAt = 0;
+let previewBg: ImageData | null = null;
+let scanPreview: ScanPreview | null = null;
 let frameId = 0;
 let toastTimer = 0;
 let lastFrameAt = 0;
@@ -388,6 +392,29 @@ function loop(now: number): void {
   stage?.apply(transform);
   stage?.setView(view);
 
+  if (countdown !== null && background && now - previewCheckedAt > 260) {
+    previewCheckedAt = now;
+    if (!previewBg || previewBg.width !== Math.max(1, Math.round(camera.width * 0.25))) {
+      previewBg = downscaleFrame(background, camera, 0.25);
+    }
+    const probe = grabFrame(camera, 0.25);
+    if (previewBg && probe.width === previewBg.width && probe.height === previewBg.height) {
+      const cut = extractObject(probe, previewBg, { rows: 16, hands: smooth, face });
+      scanPreview = cut
+        ? {
+            box: {
+              x0: cut.box.x0 / cut.width,
+              y0: cut.box.y0 / cut.height,
+              x1: (cut.box.x1 + 1) / cut.width,
+              y1: (cut.box.y1 + 1) / cut.height,
+            },
+          }
+        : { box: null };
+    }
+  } else if (countdown === null) {
+    scanPreview = null;
+  }
+
   drawHud(overlay.getContext('2d') as CanvasRenderingContext2D, {
     width: overlay.width,
     height: overlay.height,
@@ -395,6 +422,7 @@ function loop(now: number): void {
     pinch,
     desk,
     countdown,
+    scanPreview,
     wheel: wheel.open ? wheel : null,
     wheelItems: WHEEL_ITEMS,
     sizeLabel: measured?.label ?? null,
@@ -917,6 +945,25 @@ function takeSnapshot(): void {
 function captureBackground(): void {
   if (!camera) return;
   background = grabFrame(camera);
+  previewBg = null;
+}
+
+function downscaleFrame(src: ImageData, cam: Camera, scale: number): ImageData | null {
+  const w = Math.max(1, Math.round(cam.width * scale));
+  const h = Math.max(1, Math.round(cam.height * scale));
+  const c1 = document.createElement('canvas');
+  c1.width = src.width;
+  c1.height = src.height;
+  const ctx1 = c1.getContext('2d');
+  if (!ctx1) return null;
+  ctx1.putImageData(src, 0, 0);
+  const c2 = document.createElement('canvas');
+  c2.width = w;
+  c2.height = h;
+  const ctx2 = c2.getContext('2d');
+  if (!ctx2) return null;
+  ctx2.drawImage(c1, 0, 0, w, h);
+  return ctx2.getImageData(0, 0, w, h);
 }
 
 function startScan(): void {

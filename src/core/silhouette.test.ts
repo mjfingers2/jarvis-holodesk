@@ -137,4 +137,87 @@ describe('extractObject', () => {
     expect(cut).not.toBeNull();
     expect(cut?.box).toEqual({ x0: 22, y0: 18, x1: 34, y1: 42 });
   });
+
+  it('손으로 쥔 노란 연필에서 손 테두리가 구멍 채우기로 복구되거나 연필이 지워지지 않는다', () => {
+    const bw = 80;
+    const bh = 80;
+    const bgData = new Uint8ClampedArray(bw * bh * 4);
+    const frData = new Uint8ClampedArray(bw * bh * 4);
+    for (let i = 0; i < bw * bh; i++) {
+      bgData[i * 4] = 50;
+      bgData[i * 4 + 1] = 50;
+      bgData[i * 4 + 2] = 50;
+      bgData[i * 4 + 3] = 255;
+      frData[i * 4] = 50;
+      frData[i * 4 + 1] = 50;
+      frData[i * 4 + 2] = 50;
+      frData[i * 4 + 3] = 255;
+    }
+    const bg: Frame = { data: bgData, width: bw, height: bh };
+    const fr: Frame = { data: frData, width: bw, height: bh };
+    const paint = (x0: number, y0: number, x1: number, y1: number, rgb: [number, number, number]): void => {
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const p = (y * bw + x) * 4;
+          frData[p] = rgb[0];
+          frData[p + 1] = rgb[1];
+          frData[p + 2] = rgb[2];
+        }
+      }
+    };
+
+    // 가느다란 노란 연필(x=38..41, y=8..58)
+    paint(38, 8, 41, 58, [240, 200, 30]);
+    // 연필 옆을 쥔 손 + 얇은 어두운 경계(x=20..36, y=34..60)
+    paint(20, 34, 36, 60, [20, 20, 20]); // 바깥쪽 어두운 테두리
+    paint(22, 36, 34, 58, [205, 145, 118]); // 안쪽 손바닥 살색
+
+    const fakeHand = Array.from({ length: 21 }, (_, idx) => {
+      if (idx === 0) return { x: 28 / bw, y: 58 / bh };
+      if (idx === 9) return { x: 28 / bw, y: 42 / bh };
+      return { x: (22 + (idx % 5) * 3) / bw, y: (36 + Math.floor(idx / 5) * 5) / bh };
+    });
+
+    const cut = extractObject(fr, bg, { rows: 16, hands: [fakeHand] });
+    expect(cut).not.toBeNull();
+    // 손 안쪽(x=26, y=46)이 fillHoles 로 살아나면 안 된다
+    expect(cut?.mask[46 * bw + 26]).toBe(0);
+    // 연필 폭이 뚱뚱한 항아리처럼 커지지 않고 날씬하게 유지된다
+    const boxW = (cut?.box.x1 ?? 0) - (cut?.box.x0 ?? 0) + 1;
+    const boxH = (cut?.box.y1 ?? 0) - (cut?.box.y0 ?? 0) + 1;
+    expect(boxH / boxW).toBeGreaterThan(2.5);
+  });
+
+  it('웹캠 자동 노출로 배경 전체 밝기가 변해도 새로 든 물건만 오려 낸다', () => {
+    const bw = 60;
+    const bh = 60;
+    const bgData = new Uint8ClampedArray(bw * bh * 4);
+    const frData = new Uint8ClampedArray(bw * bh * 4);
+    for (let i = 0; i < bw * bh; i++) {
+      bgData[i * 4] = 180;
+      bgData[i * 4 + 1] = 180;
+      bgData[i * 4 + 2] = 180;
+      bgData[i * 4 + 3] = 255;
+      // 프레임 전체가 0.8배 어두워짐 (차이 합 = 108 > 68)
+      frData[i * 4] = 144;
+      frData[i * 4 + 1] = 144;
+      frData[i * 4 + 2] = 144;
+      frData[i * 4 + 3] = 255;
+    }
+    for (let y = 10; y <= 45; y++) {
+      for (let x = 28; x <= 32; x++) {
+        const p = (y * bw + x) * 4;
+        frData[p] = 20;
+        frData[p + 1] = 170;
+        frData[p + 2] = 230;
+      }
+    }
+    const cut = extractObject(
+      { data: frData, width: bw, height: bh },
+      { data: bgData, width: bw, height: bh },
+      { rows: 8 },
+    );
+    expect(cut).not.toBeNull();
+    expect(cut?.box).toEqual({ x0: 28, y0: 10, x1: 32, y1: 45 });
+  });
 });
