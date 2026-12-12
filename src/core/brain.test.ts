@@ -37,7 +37,7 @@ describe('react', () => {
 
   it('아는 잡담은 바로 대답한다', () => {
     const said = react('지금 몇시야', mood, 0);
-    expect(said).toEqual({ kind: 'say', line: '14시 5분입니다.' });
+    expect(said).toEqual({ kind: 'say', line: '지금은 오후 2시 5분입니다.' });
   });
 
   it('모르는 질문은 더 똑똑한 쪽으로 넘긴다', () => {

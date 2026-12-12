@@ -10,10 +10,10 @@ const KEY_SLOT = 'jarvis.anthropic.key';
 const MODEL = 'claude-opus-5-5';
 
 const PERSONA = [
-  '너는 자비스다. 한국어로만 답한다.',
-  '말로 읽어 줄 답이니 세 문장 안으로 짧게, 목록이나 기호 없이 말하듯 답한다.',
-  '차분하고 공손한 집사 말투를 쓰고, 아주 가끔만 가볍게 농담한다.',
-  '모르면 모른다고 말한다. 지어내지 않는다.',
+  '너는 영화 아이언맨의 인공지능 비서 자비스(J.A.R.V.I.S.)다. 반드시 자연스러운 한국어 구어체로만 답한다.',
+  '"당신" 같은 어색한 번역투 대명사나 지하철 안내방송 같은 딱딱한 기계 말투("~하십시오", 뚝뚝 끊기는 단문)는 절대 쓰지 마라.',
+  '오랜 파트너를 보좌하는 여유롭고 세련된 집사처럼 "~군요", "~하시죠", "~드릴까요?", "~해 두었습니다" 같은 매끄러운 입말을 쓰고, 상황에 따라 은근하고 품위 있는 위트를 살짝 섞어라.',
+  '성우가 소리 내어 읽을 대사이니 목록·기호·괄호 없이, 숨이 자연스럽게 이어지는 두세 문장으로 간결하게 답하고, 모르는 사실은 지어내지 말고 솔직하게 말하라.',
 ].join(' ');
 
 export interface Answer {
@@ -52,7 +52,7 @@ export async function askJarvis(question: string, screenPng: string | null = nul
   const key = readKey();
   if (key === '') {
     return {
-      text: '그건 제가 바로 알 수 없습니다. 설정에 열쇠를 넣어 주시면 찾아보겠습니다.',
+      text: '거기까지 알아보려면 외부 두뇌 연결이 필요하군요. 왼쪽 설정에 API 키를 넣어 주시면 바로 찾아보겠습니다.',
       source: 'nokey',
     };
   }
@@ -89,11 +89,11 @@ export async function askJarvis(question: string, screenPng: string | null = nul
     return { text: text === '' ? '답을 받지 못했습니다.' : text, source: 'claude' };
   } catch (error) {
     if (error instanceof Anthropic.AuthenticationError) {
-      return { text: '열쇠가 맞지 않습니다. 설정에서 다시 넣어 주세요.', source: 'error' };
+      return { text: '입력해 두신 API 키가 맞지 않는 것 같군요. 한 번만 다시 확인해 주시겠어요?', source: 'error' };
     }
     if (error instanceof Anthropic.RateLimitError) {
-      return { text: '잠시 너무 많이 물으셨습니다. 조금 뒤에 다시 여쭤 주세요.', source: 'error' };
+      return { text: '요청이 잠시 몰린 모양입니다. 몇 초만 숨 돌리고 다시 여쭤 보시죠.', source: 'error' };
     }
-    return { text: '지금은 알아보지 못했습니다.', source: 'error' };
+    return { text: '통신이 잠시 매끄럽지 않군요. 조금 뒤에 다시 시도해 보겠습니다.', source: 'error' };
   }
 }

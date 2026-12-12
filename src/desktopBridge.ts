@@ -68,21 +68,21 @@ export async function runJob(job: SystemJob): Promise<string> {
   if (job.kind === 'search') {
     const url = `https://www.google.com/search?q=${encodeURIComponent(job.query)}`;
     const opened = (await bridge()?.openUrl(url)) ?? Boolean(window.open(url, '_blank'));
-    return opened ? `"${job.query}" 찾아 드렸습니다.` : '검색 창을 못 열었습니다.';
+    return opened ? `"${job.query}" 관련 자료를 새 창에 띄워 두었습니다.` : '브라우저가 새 창을 막아 둔 모양이군요.';
   }
 
   const api = bridge();
-  if (!api) return '그건 맥 앱에서만 됩니다. 앱을 설치해 주세요.';
+  if (!api) return '브라우저에서는 시스템 보안상 거기까지 손이 닿지 않는군요. 맥 앱에서 실행해 주시면 바로 열어 드리겠습니다.';
 
   if (job.kind === 'open') {
     const ok = await api.openApp(job.app);
-    return ok ? `${job.label} 열었습니다.` : `${job.label} 을 못 찾았습니다.`;
+    return ok ? `${job.label}, 바로 띄워 드렸습니다.` : `이 맥에서 ${job.label} 앱을 찾지 못했군요.`;
   }
 
   const number = lookup(job.who);
   if (number === null) {
-    return `${job.who} 님 번호를 모릅니다. 왼쪽 연락처 칸에 "${job.who}=번호" 로 넣어 주세요.`;
+    return `${job.who} 님 연락처가 아직 등록되지 않았군요. 왼쪽 연락처 칸에 적어 주시면 바로 연결하겠습니다.`;
   }
   const ok = await api.call(number, job.video);
-  return ok ? `${job.who} 님께 거는 중입니다.` : '전화를 못 걸었습니다.';
+  return ok ? `${job.who} 님께 바로 연결하겠습니다.` : '통화 연결이 원활하지 않군요.';
 }

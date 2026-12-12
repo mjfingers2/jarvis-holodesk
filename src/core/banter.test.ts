@@ -21,7 +21,7 @@ describe('자비스 말투', () => {
   });
 
   it('시간·날짜는 받은 값 그대로 말한다', () => {
-    expect(smallTalk('지금 몇시야', mood, 0)).toBe('14시 5분입니다.');
+    expect(smallTalk('지금 몇시야', mood, 0)).toBe('지금은 오후 2시 5분입니다.');
     expect(smallTalk('오늘 며칠이야', mood, 0)).toContain('12월 12일');
   });
 

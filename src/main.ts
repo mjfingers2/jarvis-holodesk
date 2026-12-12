@@ -708,12 +708,12 @@ function onHeard(said: string): void {
 function wearGear(gear: Gear, off: boolean): void {
   if (off) {
     worn.delete(gear.id);
-    speak(`${gear.name} 벗겨 드렸습니다.`);
+    speak(`${gear.name} 장착은 해제해 두었습니다.`);
   } else {
     worn.set(gear.id, gear);
     const where =
-      gear.anchor === 'space' ? '옆에 띄워' : gear.anchor === 'head' ? '머리에' : gear.anchor === 'chest' ? '가슴에' : '손에';
-    speak(`${gear.name}, ${where} 맞춰 드렸습니다.`);
+      gear.anchor === 'space' ? '옆 공간에' : gear.anchor === 'head' ? '머리에' : gear.anchor === 'chest' ? '가슴 위치에' : '손 움직임에';
+    speak(`${gear.name}, ${where} 딱 맞춰 띄워 드렸습니다.`);
   }
   stage?.showGear(gearViews(null));
   wearingLabel.textContent =
@@ -726,7 +726,7 @@ function wearGear(gear: Gear, off: boolean): void {
 async function askAndSpeak(question: string, withScreen: boolean): Promise<void> {
   if (thinking) return;
   thinking = true;
-  speak(withScreen ? '화면을 보겠습니다. 공유할 창을 골라 주세요.' : '잠시만요.');
+  speak(withScreen ? '화면을 함께 살펴보죠. 보여 주실 창을 하나 골라 주시겠어요?' : '잠시만 확인해 보겠습니다.');
   try {
     const shot = withScreen ? await grabScreen() : null;
     const answer = await askJarvis(question, shot);
@@ -1068,11 +1068,11 @@ function doScan(bestFrame?: ImageData, frameDepth: DepthMap | null = null): void
   renderCards();
   const msg =
     result.shape === 'depth'
-      ? `${scan.label} 스캔 완료 — AI 가 실제 앞뒤 깊이를 재서 3D로 만들었어요.`
+      ? `스캔 완료됐습니다. 앞뒤 깊이감까지 살려서 공간에 띄워 두었죠.`
       : result.shape === 'inflate'
-        ? `${scan.label} 스캔 완료 — 실루엣 그대로 입체 3D로 만들었어요.`
-        : `${scan.label} 스캔 완료 — 둥근 3D로 만들었어요. "옆면도" 하면 두께도 맞춰요.`;
-  showToast(msg);
+        ? `스캔 완료됐습니다. 형태 그대로 입체로 띄워 두었습니다.`
+        : `스캔 완료됐습니다. 원하시면 측면도 한 번 더 찍어 두께를 맞추실 수 있습니다.`;
+  speak(msg);
 }
 
 /** 스캔 하나를 사진까지 입혀서 띄운다. */
