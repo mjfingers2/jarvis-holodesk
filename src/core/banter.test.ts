@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fallback, greet, idleRemark, smallTalk, type Mood } from './banter';
+import { fallback, greet, idleRemark, smallTalk, wakeLine, type Mood } from './banter';
 
 const mood: Mood = {
   hour: 14,
@@ -38,5 +38,17 @@ describe('자비스 말투', () => {
   it('조용한 시간이 짧으면 먼저 말 걸지 않는다', () => {
     expect(idleRemark({ ...mood, idleSeconds: 10 }, 0)).toBeNull();
     expect(idleRemark({ ...mood, idleSeconds: 200 }, 0)).not.toBeNull();
+  });
+});
+
+describe('이름만 불렀을 때', () => {
+  it('무엇을 할지 되묻는다', () => {
+    for (const roll of [0, 0.3, 0.6, 0.9]) {
+      expect(wakeLine(mood, roll)).toMatch(/\?$/);
+    }
+  });
+
+  it('같은 roll 이면 늘 같은 말이 나온다', () => {
+    expect(wakeLine(mood, 0.4)).toBe(wakeLine(mood, 0.4));
   });
 });

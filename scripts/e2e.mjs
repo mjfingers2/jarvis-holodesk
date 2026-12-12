@@ -45,9 +45,22 @@ await page.goto(url, { waitUntil: 'load' });
 check('부팅 화면이 뜬다', await page.locator('#bootStart').isVisible());
 
 await page.click('#bootStart');
+await page.waitForSelector('#standby:not([hidden])', { timeout: 20000 });
+check('깨우면 대기 모드로 들어간다', await page.locator('#standbySay').isVisible());
+check('홀로데스크는 아직 안 열려 있다', await page.locator('#hud').isHidden());
+
+// 대기 중에 "자비스" 하고 부르면 뭘 할지 되묻는다
+await page.fill('#standbySay', '자비스');
+await page.press('#standbySay', 'Enter');
+await page.waitForTimeout(600);
+const wakeAnswer = (await page.locator('#standbyLine').textContent()) ?? '';
+check('이름을 부르면 되묻는다', wakeAnswer.trim().endsWith('?'), wakeAnswer.trim().slice(0, 40));
+
+await page.fill('#standbySay', '홀로데스크 열어');
+await page.press('#standbySay', 'Enter');
 await page.waitForSelector('#hud:not([hidden])', { timeout: 20000 });
 await page.waitForTimeout(6000);
-check('홀로데스크가 열린다', await page.locator('#status').isVisible());
+check('말로 부르면 홀로데스크가 열린다', await page.locator('#status').isVisible());
 check('웹캠이 붙는다', (await page.locator('#status').textContent())?.includes('ONLINE') === true,
   (await page.locator('#status').textContent()) ?? '');
 
@@ -106,7 +119,8 @@ check('.glb 파일이 내려온다', glbOk, glbDetail);
 
 await page.click('[data-cmd="홀로데스크 꺼줘"]');
 await page.waitForTimeout(600);
-check('끄면 부팅 화면으로 돌아온다', await page.locator('#bootStart').isVisible());
+check('끄면 대기 모드로 돌아온다', await page.locator('#standbySay').isVisible());
+check('꺼도 자비스는 깨어 있다', await page.locator('#bootStart').isHidden());
 
 await browser.close();
 

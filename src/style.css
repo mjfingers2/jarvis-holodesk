@@ -93,7 +93,78 @@ body::before {
   box-shadow: 0 0 32px rgba(95, 227, 255, 0.55);
 }
 #bootStart:hover { filter: brightness(1.1); }
+#bootStart[hidden] { display: none; }
 .tiny { margin: 0; max-width: 34ch; font-size: 12px; color: #4f7287; line-height: 1.6; }
+
+/* ───────── 대기 모드 (홀로데스크 없이 자비스만 깨어 있는 상태) ───────── */
+#standby[hidden] { display: none; }
+#standby {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  width: min(560px, 88vw);
+  animation: fade 700ms ease;
+}
+#standbyLine {
+  margin: 0;
+  min-height: 3em;
+  font-size: clamp(15px, 2.4vw, 19px);
+  line-height: 1.6;
+  color: #dff4ff;
+  text-shadow: 0 0 18px rgba(95, 227, 255, 0.35);
+}
+#standbyForm {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+#standbySay {
+  flex: 1;
+  padding: 12px 16px;
+  font: inherit;
+  font-size: 15px;
+  color: var(--text);
+  background: rgba(8, 20, 34, 0.75);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  outline: none;
+}
+#standbySay:focus { border-color: var(--cyan); box-shadow: 0 0 18px rgba(95, 227, 255, 0.3); }
+#standbyForm button {
+  padding: 12px 22px;
+  font: inherit;
+  font-weight: 700;
+  color: #04202c;
+  background: linear-gradient(180deg, #9af0ff, #39c9f5);
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.chips button {
+  padding: 8px 14px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: rgba(10, 26, 42, 0.7);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.chips button:hover { border-color: var(--cyan); color: #eafaff; }
+#standbyHeard {
+  margin: 0;
+  min-height: 1.2em;
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
 
 /* ───────── 링 ───────── */
 .ring { position: relative; width: 190px; height: 190px; }

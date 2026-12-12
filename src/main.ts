@@ -1,12 +1,18 @@
 /**
- * 홀로데스크를 조립하는 곳. 규칙 계산은 전부 core/ 안에 있고,
+ * 자비스를 조립하는 곳. 규칙 계산은 전부 core/ 안에 있고,
  * 여기서는 웹캠·화면·소리 같은 "바깥 세상" 만 연결한다.
+ *
+ * 상태는 셋이다.
+ *  1) 잠듦   — "자비스 깨우기" 를 누르기 전
+ *  2) 대기   — 자비스는 깨어 귀를 열고 있지만 홀로데스크는 안 떠 있다 (awake && !camera)
+ *  3) 홀로데스크 — 작업대가 떠 있다 (camera !== null)
+ * 홀로데스크를 닫아도 2) 로 돌아갈 뿐, 자비스는 계속 듣는다.
  */
 
 import './style.css';
-import { replyFor, WHEEL_ITEMS, type Intent } from './core/command';
+import { needsHolodesk, replyFor, WHEEL_ITEMS, type Intent } from './core/command';
 import { react } from './core/brain';
-import { greet, idleRemark, type Mood } from './core/banter';
+import { greet, idleRemark, wakeLine, type Mood } from './core/banter';
 import { fitGear, type FaceBox, type Gear } from './core/gear';
 import { addItem, applyPinch, createDesk, removeItem, type Desk } from './core/desk';
 import { readPinch, type HandPoint, type PinchState } from './core/pinch';
@@ -71,6 +77,12 @@ function el<T extends HTMLElement>(id: string): T {
 const boot = el('boot');
 const bootLine = el('bootLine');
 const bootStart = el<HTMLButtonElement>('bootStart');
+const bootNote = el('bootNote');
+const standby = el('standby');
+const standbyLine = el('standbyLine');
+const standbyForm = el<HTMLFormElement>('standbyForm');
+const standbySay = el<HTMLInputElement>('standbySay');
+const standbyHeard = el('standbyHeard');
 const hud = el('hud');
 const statusLabel = el('status');
 const clock = el('clock');
@@ -99,6 +111,10 @@ const heard = el('heard');
 
 const voice = createVoice();
 
+/** 자비스가 깨어 귀를 열고 있나 (홀로데스크가 떠 있는지와는 별개) */
+let awake = false;
+/** 작업대 화면 리스너를 이미 걸었나 (다시 열 때 겹쳐 붙지 않게) */
+let stageBound = false;
 let camera: Camera | null = null;
 let hands: HandReader | null = null;
 let faces: FaceReader | null = null;
@@ -164,7 +180,7 @@ let lastFrameAt = 0;
 
 /* ───────── 부팅 ───────── */
 
-const BOOT_LINES = ['전원 확인', '손 추적 모듈 연결', '음성 인식 준비', '홀로데스크 준비 완료'];
+const BOOT_LINES = ['전원 확인', '음성 인식 준비', '명령 체계 연결', '자비스 대기 준비 완료'];
 
 bootStart.addEventListener('click', () => {
   void runBoot();
@@ -203,26 +219,64 @@ function chirp(): void {
 onDesktopVoice(
   (said) => {
     playSweep();
-    if (!camera) void runBoot();
-    else speak(greet(moodNow(), Math.random()));
+    if (!awake) void runBoot();
+    else speak(wakeLine(moodNow(), Math.random()));
     const rest = said.replace(/자비스|쟈비스|자비쓰|jarvis/gi, '').trim();
     if (rest.length > 1) window.setTimeout(() => onHeard(rest), 900);
   },
   (said) => {
-    if (camera) onHeard(said);
+    if (awake) onHeard(said);
   },
 );
 
 async function runBoot(): Promise<void> {
   bootStart.disabled = true;
   bootStart.textContent = '깨우는 중…';
-  const opening = `${greet(moodNow(), Math.random())} ${replyFor('open')}`;
-  voice.warmup?.([opening, replyFor('scan'), replyFor('merge'), replyFor('explode')]);
+  const opening = `${greet(moodNow(), Math.random())} 무엇을 도와드릴까요?`;
+  voice.warmup?.([opening, replyFor('wake'), replyFor('open'), replyFor('scan')]);
   for (const line of BOOT_LINES) {
     bootLine.textContent = line;
     await wait(420);
   }
-  await openHolodesk(opening);
+  wakeUp(opening);
+}
+
+/**
+ * 자비스를 깨운다. 홀로데스크는 아직 안 연다 —
+ * "홀로데스크 열어" 라고 해야 그때 작업대가 뜬다.
+ */
+function wakeUp(opening: string): void {
+  awake = true;
+  playSweep();
+  bootStart.hidden = true;
+  bootNote.hidden = true;
+  bootLine.textContent = '대기 중 · 듣고 있습니다';
+  standby.hidden = false;
+  startEars();
+  speak(opening);
+}
+
+/** 귀를 연다. 기기에 맞는 음성 인식을 골라 쓰고, 한 번 열면 계속 듣는다. */
+function startEars(): void {
+  if (stopNativeEars) return;
+  if (isNativeApp()) {
+    setHeard('듣는 중… “자비스” 하고 불러 보세요.');
+    void startNativeListening(onHeard).then((stop) => {
+      stopNativeEars = stop;
+      if (!stop) setHeard('음성 인식 권한이 없어요. 아래 칸에 적거나 단추를 누르세요.');
+    });
+  } else if (voice.supported) {
+    voice.listen(onHeard);
+    setHeard('듣고 있어요… “자비스” 하고 불러 보세요.');
+  } else {
+    setHeard('이 브라우저는 음성 인식이 없어요. 아래 칸에 적거나 단추를 누르세요.');
+  }
+}
+
+/** 마이크 상태 한 줄. 대기 화면과 홀로데스크 양쪽에 같이 띄운다. */
+function setHeard(text: string): void {
+  heard.textContent = text;
+  standbyHeard.textContent = text;
 }
 
 function wait(ms: number): Promise<void> {
@@ -231,9 +285,11 @@ function wait(ms: number): Promise<void> {
 
 /* ───────── 켜기 / 끄기 ───────── */
 
+/** @param openingLine 열면서 할 한마디. '' 면 아무 말도 안 한다. */
 async function openHolodesk(openingLine?: string): Promise<void> {
   playSweep();
   boot.classList.add('gone');
+  standby.hidden = true;
   hud.hidden = false;
   statusLabel.textContent = 'HOLODESK · BOOTING';
 
@@ -273,29 +329,21 @@ async function openHolodesk(openingLine?: string): Promise<void> {
   stage = createStage(threeCanvas);
   stage.setView(view);
   resize();
-  window.addEventListener('resize', resize);
-  const parent = overlay.parentElement;
-  parent?.addEventListener('pointermove', onPointer);
-  parent?.addEventListener('pointerdown', onPointer);
-  parent?.addEventListener('pointerup', onPointer);
-  parent?.addEventListener('contextmenu', (e) => e.preventDefault());
-  parent?.addEventListener('wheel', onWheelZoom, { passive: false });
+  if (!stageBound) {
+    stageBound = true;
+    window.addEventListener('resize', resize);
+    const parent = overlay.parentElement;
+    parent?.addEventListener('pointermove', onPointer);
+    parent?.addEventListener('pointerdown', onPointer);
+    parent?.addEventListener('pointerup', onPointer);
+    parent?.addEventListener('contextmenu', (e) => e.preventDefault());
+    parent?.addEventListener('wheel', onWheelZoom, { passive: false });
+  }
 
   if (!isDesktop()) {
     contactsInput.placeholder = '앱에서만 전화를 걸 수 있어요\n민수=01012345678';
   }
-  if (isNativeApp()) {
-    heard.textContent = '듣는 중… “자비스” 하고 불러 보세요.';
-    void startNativeListening(onHeard).then((stop) => {
-      stopNativeEars = stop;
-      if (!stop) heard.textContent = '음성 인식 권한이 없어요. 아래 칸에 적거나 단추를 누르세요.';
-    });
-  } else if (voice.supported) {
-    voice.listen(onHeard);
-    heard.textContent = '듣고 있어요…';
-  } else {
-    heard.textContent = '이 브라우저는 음성 인식이 없어요. 아래 칸에 적거나 단추를 누르세요.';
-  }
+  startEars();
 
   statusLabel.textContent = 'HOLODESK · ONLINE';
   statusLabel.classList.remove('off');
@@ -309,7 +357,6 @@ async function openHolodesk(openingLine?: string): Promise<void> {
 
 function closeHolodesk(): void {
   cancelAnimationFrame(frameId);
-  window.removeEventListener('resize', resize);
   if (camera) stopCamera(video);
   hands?.close();
   faces?.close();
@@ -318,9 +365,7 @@ function closeHolodesk(): void {
   mic?.close();
   mic = null;
   stage?.dispose();
-  voice.stop();
-  stopNativeEars?.();
-  stopNativeEars = null;
+  // 귀는 그대로 열어 둔다. 작업대만 닫고 자비스는 계속 대기한다.
   camera = null;
   hands = null;
   depthReader = null;
@@ -332,9 +377,8 @@ function closeHolodesk(): void {
   statusLabel.classList.add('off');
   hud.hidden = true;
   boot.classList.remove('gone');
-  bootStart.disabled = false;
-  bootStart.textContent = '다시 깨우기';
-  bootLine.textContent = '홀로데스크를 껐어요';
+  standby.hidden = false;
+  bootLine.textContent = '대기 중 · 듣고 있습니다';
   say('close');
 }
 
@@ -707,7 +751,7 @@ function moodNow(): Mood {
 }
 
 function onHeard(said: string): void {
-  heard.textContent = `들었어요: “${said.trim()}”`;
+  setHeard(`들었어요: “${said.trim()}”`);
   lastHeardAt = performance.now();
   const reaction = react(said, moodNow(), Math.random());
 
@@ -718,6 +762,14 @@ function onHeard(said: string): void {
       run(reaction.intent);
       return;
     case 'gear':
+      // 장비는 몸 위에 띄우는 것이라 작업대가 떠 있어야 보인다.
+      if (!camera && !reaction.off) {
+        speak('장비를 맞춰 드리려면 홀로데스크가 필요합니다. 먼저 띄워 두겠습니다.');
+        void openHolodesk('').then(() => {
+          if (camera) wearGear(reaction.gear, false);
+        });
+        return;
+      }
       wearGear(reaction.gear, reaction.off);
       return;
     case 'say':
@@ -768,7 +820,8 @@ async function askAndSpeak(question: string, withScreen: boolean): Promise<void>
 /** 한 마디 말하고 자막도 띄운다. */
 function speak(line: string): void {
   if (line === '') return;
-  showToast(line);
+  if (hud.hidden) standbyLine.textContent = line;
+  else showToast(line);
   voice.say(line);
 }
 
@@ -776,6 +829,14 @@ sayForm.addEventListener('submit', (event) => {
   event.preventDefault();
   const text = sayInput.value;
   sayInput.value = '';
+  if (text.trim() === '') return;
+  onHeard(text);
+});
+
+standbyForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const text = standbySay.value;
+  standbySay.value = '';
   if (text.trim() === '') return;
   onHeard(text);
 });
@@ -809,7 +870,7 @@ el('screenRead').addEventListener('click', () => {
 
 // 한참 조용하면 자비스가 먼저 한마디 한다.
 window.setInterval(() => {
-  if (!camera || thinking) return;
+  if (!awake || thinking) return;
   const line = idleRemark(moodNow(), Math.random());
   if (line === null) return;
   lastHeardAt = performance.now();
@@ -817,24 +878,30 @@ window.setInterval(() => {
 }, 30000);
 
 function run(intent: Intent): void {
+  // 작업대가 있어야 하는 일인데 아직 대기 중이면, 먼저 띄워 놓고 이어서 한다.
+  if (!camera && needsHolodesk(intent)) {
+    speak('그건 홀로데스크가 있어야 하는 작업이군요. 먼저 띄워 두겠습니다.');
+    void openHolodesk('').then(() => {
+      if (camera) run(intent);
+    });
+    return;
+  }
+
   switch (intent) {
     case 'none':
       return;
     case 'wake':
-      if (!camera) {
-        playSweep();
-        void runBoot();
-      } else {
-        playSweep();
-        speak(greet(moodNow(), Math.random()));
-      }
+      playSweep();
+      if (!awake) void runBoot();
+      else speak(wakeLine(moodNow(), Math.random()));
       return;
     case 'open':
       if (camera) showToast('이미 켜져 있어요');
       else void openHolodesk();
       return;
     case 'close':
-      closeHolodesk();
+      if (camera) closeHolodesk();
+      else speak('홀로데스크는 이미 닫아 두었습니다. 저는 계속 대기하고 있겠습니다.');
       return;
     case 'scan':
       startScan();

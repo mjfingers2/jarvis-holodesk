@@ -23,7 +23,7 @@
     <!-- 깨어날 때 화면을 쓸고 지나가는 빛 -->
     <div id="sweep" aria-hidden="true"></div>
 
-    <!-- 부팅 화면 -->
+    <!-- 부팅 화면 + 대기 모드 (자비스는 여기서 깨어 있고, 홀로데스크는 불러야 열린다) -->
     <section id="boot">
       <div class="ring">
         <span class="ring-a"></span><span class="ring-b"></span><span class="ring-c"></span>
@@ -32,7 +32,24 @@
       <h1>J.A.R.V.I.S.</h1>
       <p id="bootLine">시작하려면 아래를 누르세요</p>
       <button id="bootStart" type="button">자비스 깨우기</button>
-      <p class="tiny">카메라와 마이크를 씁니다. 사진·소리는 어디에도 보내지 않고 이 기기 안에서만 씁니다.</p>
+
+      <div id="standby" hidden>
+        <p id="standbyLine">무엇을 도와드릴까요?</p>
+        <form id="standbyForm" autocomplete="off">
+          <input id="standbySay" type="text" placeholder="“자비스” 하고 부르거나, 여기에 적으세요" />
+          <button type="submit">보내기</button>
+        </form>
+        <div class="chips">
+          <button type="button" data-cmd="홀로데스크 열어">홀로데스크 열어</button>
+          <button type="button" data-cmd="지금 몇 시야">지금 몇 시야</button>
+          <button type="button" data-cmd="오늘 며칠이야">오늘 며칠이야</button>
+          <button type="button" data-cmd="계산기 켜줘">계산기 켜줘</button>
+          <button type="button" data-cmd="뭐 할 수 있어">뭐 할 수 있어</button>
+        </div>
+        <p id="standbyHeard" class="heard"></p>
+      </div>
+
+      <p class="tiny" id="bootNote">카메라와 마이크를 씁니다. 사진·소리는 어디에도 보내지 않고 이 기기 안에서만 씁니다.</p>
     </section>
 
     <!-- 홀로데스크 -->
@@ -100,7 +117,8 @@
           <li><b>계산기 켜줘</b> — 맥 앱 열기 (앱에서만)</li>
           <li><b>민수한테 전화해줘</b> — 페이스타임 (앱에서만)</li>
           <li><b>메뉴</b> — 둥근 메뉴 열기</li>
-          <li><b>제자리 / 지워 / 홀로데스크 꺼줘</b></li>
+          <li><b>홀로데스크 꺼줘</b> — 작업대만 닫고 대기 모드로</li>
+          <li><b>제자리 / 지워</b></li>
         </ul>
 
         <h2>손으로</h2>

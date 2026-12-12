@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseCommand, replyFor } from './command';
+import { needsHolodesk, parseCommand, replyFor } from './command';
 
 describe('parseCommand', () => {
   it('영상에 나온 말들을 그대로 알아듣는다', () => {
@@ -42,5 +42,17 @@ describe('parseCommand', () => {
   it('none 일 때는 대답이 비어 있다', () => {
     expect(replyFor('none')).toBe('');
     expect(replyFor('open').length).toBeGreaterThan(0);
+  });
+});
+
+describe('needsHolodesk', () => {
+  it('작업대가 있어야 하는 일과 그냥 되는 일을 가른다', () => {
+    expect(needsHolodesk('scan')).toBe(true);
+    expect(needsHolodesk('merge')).toBe(true);
+    expect(needsHolodesk('measure')).toBe(true);
+    expect(needsHolodesk('wake')).toBe(false);
+    expect(needsHolodesk('open')).toBe(false);
+    expect(needsHolodesk('close')).toBe(false);
+    expect(needsHolodesk('none')).toBe(false);
   });
 });

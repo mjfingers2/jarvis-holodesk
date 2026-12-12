@@ -61,7 +61,7 @@ const RULES: readonly Rule[] = [
 ];
 
 const REPLIES: Record<Intent, string> = {
-  wake: '네, 말씀하시죠. 듣고 있습니다.',
+  wake: '네, 듣고 있습니다. 무엇을 도와드릴까요?',
   open: '홀로데스크 바로 띄워 드리겠습니다.',
   close: '홀로데스크는 닫아 두겠습니다. 필요하시면 언제든 다시 불러 주시죠.',
   scan: '스캔 들어가겠습니다. 물건을 화면 가운데에 잠시만 그대로 들고 계셔 주시겠어요?',
@@ -82,6 +82,34 @@ const REPLIES: Record<Intent, string> = {
   reset: '모델을 원래 위치와 크기로 다시 정렬해 두었습니다.',
   none: '',
 };
+
+/**
+ * 홀로데스크(웹캠·홀로그램)가 떠 있어야만 할 수 있는 일들.
+ * 대기 중에 이 명령이 들어오면 홀로데스크부터 띄우고 이어서 한다.
+ */
+const DESK_ONLY: readonly Intent[] = [
+  'scan',
+  'sidescan',
+  'merge',
+  'export',
+  'clear',
+  'solid',
+  'wire',
+  'blueprint',
+  'xray',
+  'explode',
+  'section',
+  'measure',
+  'snapshot',
+  'menu',
+  'spin',
+  'reset',
+];
+
+/** 이 일을 하려면 홀로데스크가 켜져 있어야 하나? */
+export function needsHolodesk(intent: Intent): boolean {
+  return DESK_ONLY.includes(intent);
+}
 
 /** 둥근 메뉴에 띄울 항목. id 는 그대로 Intent 로 쓴다. */
 export const WHEEL_ITEMS: readonly WheelItem[] = [
