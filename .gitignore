@@ -8,3 +8,5 @@ release
 build/icon.iconset
 build/icon-1024.png
 desktop/listener/jarvis-listen
+ios/App/App/public
+ios/App/CapApp-SPM/.build

@@ -40,6 +40,7 @@ import type { GearView } from './render/gearLayer';
 import { drawHud } from './ui/hud';
 import { drawInstruments, type Readout } from './ui/instruments';
 import { createVoice } from './voice';
+import { isNativeApp, startNativeListening } from './mobileVoice';
 
 const CYAN = 0x5fe3ff;
 const GOLD = 0xffc761;
@@ -108,6 +109,8 @@ let body: Body | null = null;
 let lightTick = 0;
 /** 얼굴은 매 프레임 찾을 만큼 급하지 않다. 0.1초마다면 충분하고 훨씬 가볍다. */
 let faceCheckedAt = 0;
+/** 아이폰 앱에서 듣기를 멈추는 함수 */
+let stopNativeEars: (() => void) | null = null;
 let stage: Stage | null = null;
 let desk: Desk = createDesk(6);
 let background: ImageData | null = null;
@@ -249,7 +252,13 @@ async function openHolodesk(): Promise<void> {
   if (!isDesktop()) {
     contactsInput.placeholder = '앱에서만 전화를 걸 수 있어요\n민수=01012345678';
   }
-  if (voice.supported) {
+  if (isNativeApp()) {
+    heard.textContent = '듣는 중… “자비스” 하고 불러 보세요.';
+    void startNativeListening(onHeard).then((stop) => {
+      stopNativeEars = stop;
+      if (!stop) heard.textContent = '음성 인식 권한이 없어요. 아래 칸에 적거나 단추를 누르세요.';
+    });
+  } else if (voice.supported) {
     voice.listen(onHeard);
     heard.textContent = '듣고 있어요…';
   } else {
@@ -276,6 +285,8 @@ function closeHolodesk(): void {
   mic = null;
   stage?.dispose();
   voice.stop();
+  stopNativeEars?.();
+  stopNativeEars = null;
   camera = null;
   hands = null;
   stage = null;
@@ -632,7 +643,13 @@ function run(intent: Intent): void {
     case 'none':
       return;
     case 'wake':
-      say('wake');
+      if (!camera) {
+        playSweep();
+        void runBoot();
+      } else {
+        playSweep();
+        speak(greet(moodNow(), Math.random()));
+      }
       return;
     case 'open':
       if (camera) showToast('이미 켜져 있어요');
