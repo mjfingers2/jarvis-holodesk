@@ -24,8 +24,6 @@ export interface HudView {
   readonly sizeLabel: string | null;
   /** 단면을 자르는 높이 (0~1). 없으면 null */
   readonly cut: number | null;
-  /** 웹캠 화면. 주면 손이 홀로그램 앞으로 나와 보이게 덧그린다 */
-  readonly video: HTMLVideoElement | null;
 }
 
 const BONES: readonly (readonly [number, number])[] = [
@@ -43,9 +41,6 @@ export function drawHud(ctx: CanvasRenderingContext2D, view: HudView): void {
   const { width: w, height: h } = view;
   ctx.clearRect(0, 0, w, h);
   drawBrackets(ctx, w, h);
-  // 홀로그램은 캔버스 아래 층이라, 손 부분만 웹캠 그림을 위에 덧칠하면
-  // 손이 홀로그램 앞으로 나온 것처럼 보인다.
-  if (view.video) for (const hand of view.hands) drawHandOver(ctx, hand, view.video, w, h);
   for (const hand of view.hands) drawHand(ctx, hand, w, h);
   for (const item of view.desk.items) drawItem(ctx, item, view, w, h);
   if (view.cut !== null) drawCut(ctx, view.cut, w, h);
@@ -165,62 +160,6 @@ function drawBrackets(ctx: CanvasRenderingContext2D, w: number, h: number): void
     ctx.stroke();
   }
   ctx.restore();
-}
-
-/** 손 모양으로 오려서 그 자리에 웹캠 그림을 다시 그린다 (손이 앞에 있어 보이게). */
-function drawHandOver(
-  ctx: CanvasRenderingContext2D,
-  hand: readonly HandPoint[],
-  video: HTMLVideoElement,
-  w: number,
-  h: number,
-): void {
-  const wrist = hand[0];
-  const palm = hand[9];
-  if (hand.length < 21 || !wrist || !palm) return;
-  const span = Math.hypot((palm.x - wrist.x) * w, (palm.y - wrist.y) * h);
-  if (span < 8) return;
-  const thickness = span * 0.42;
-
-  ctx.save();
-  ctx.beginPath();
-  for (const point of hand) {
-    ctx.moveTo(point.x * w + thickness / 2, point.y * h);
-    ctx.arc(point.x * w, point.y * h, thickness / 2, 0, Math.PI * 2);
-  }
-  for (const [a, b] of BONES) {
-    const pa = hand[a];
-    const pb = hand[b];
-    if (!pa || !pb) continue;
-    addThickLine(ctx, pa.x * w, pa.y * h, pb.x * w, pb.y * h, thickness);
-  }
-  ctx.clip();
-  // 화면 속 웹캠은 거울이라 여기서도 뒤집어 그린다.
-  ctx.translate(w, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(video, 0, 0, w, h);
-  ctx.restore();
-}
-
-/** 두 점을 잇는 굵은 띠를 지금 경로에 더한다 */
-function addThickLine(
-  ctx: CanvasRenderingContext2D,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  thickness: number,
-): void {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len = Math.hypot(dx, dy) || 1;
-  const nx = (-dy / len) * (thickness / 2);
-  const ny = (dx / len) * (thickness / 2);
-  ctx.moveTo(x1 + nx, y1 + ny);
-  ctx.lineTo(x2 + nx, y2 + ny);
-  ctx.lineTo(x2 - nx, y2 - ny);
-  ctx.lineTo(x1 - nx, y1 - ny);
-  ctx.closePath();
 }
 
 function drawHand(ctx: CanvasRenderingContext2D, hand: readonly HandPoint[], w: number, h: number): void {

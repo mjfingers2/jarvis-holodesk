@@ -61,8 +61,13 @@ check('그리기 루프가 돈다', fps > 0, `${fps} fps`);
 
 for (const n of [1, 2]) {
   await page.click('[data-cmd="스캔해"]');
-  await page.waitForTimeout(5200);
-  const scans = Number((await page.locator('#statScans').textContent()) ?? '0');
+  // 스캔은 3초를 센 뒤 모양을 만든다. 소프트웨어 렌더링에서는 1~2 fps 라 느려서,
+  // 정해진 시간만 기다리지 않고 카드가 생길 때까지 지켜본다.
+  let scans = 0;
+  for (let i = 0; i < 40 && scans !== n; i++) {
+    await page.waitForTimeout(500);
+    scans = Number((await page.locator('#statScans').textContent()) ?? '0');
+  }
   check(`스캔 ${n}번째가 카드로 남는다`, scans === n, `scans=${scans}`);
 }
 

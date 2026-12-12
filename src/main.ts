@@ -370,7 +370,6 @@ function loop(now: number): void {
     wheelItems: WHEEL_ITEMS,
     sizeLabel: measured?.label ?? null,
     cut: view.clip,
-    video,
   });
 
   // 손 움직임·밝기는 매 프레임, 밝기는 조금 띄엄띄엄 (비싸서)
