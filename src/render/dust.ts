@@ -8,6 +8,8 @@ import * as THREE from 'three';
 export interface Dust {
   /** @param strength 0 이면 안 보이고 1 이면 가장 진하다 */
   update(dt: number, strength: number): void;
+  /** 입자 무리의 중심을 옮긴다 (방 공간 안에서 홀로그램을 따라다님) */
+  setCenter(x: number, y: number, z: number): void;
   /** 홀로그램이 막 생겨날 때처럼 입자를 한 번 터뜨린다 */
   burst(): void;
   dispose(): void;
@@ -67,6 +69,9 @@ export function createDust(scene: THREE.Scene): Dust {
         else array[i * 3 + 1] = next;
       }
       (geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    },
+    setCenter(x, y, z) {
+      points.position.set(x, y, z);
     },
     burst() {
       boost = 1;

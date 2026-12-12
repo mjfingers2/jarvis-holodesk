@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readLight } from './imagestats';
+import { frameSharpness, pickSharpestFrame, readLight } from './imagestats';
 import type { Frame } from './silhouette';
 
 function solid(r: number, g: number, b: number, size = 20): Frame {
@@ -25,5 +25,20 @@ describe('readLight', () => {
 
   it('빈 사진은 잴 수 없다', () => {
     expect(readLight({ data: new Uint8ClampedArray(0), width: 0, height: 0 }).label).toBe('—');
+  });
+
+  it('경계가 또렷한 사진이 흐릿한 단색보다 선명도가 높고 베스트 컷으로 뽑힌다', () => {
+    const blurry = solid(120, 120, 120, 24);
+    const sharp = solid(20, 20, 20, 24);
+    for (let y = 6; y < 18; y++) {
+      for (let x = 6; x < 18; x++) {
+        const p = (y * 24 + x) * 4;
+        sharp.data[p] = 240;
+        sharp.data[p + 1] = 240;
+        sharp.data[p + 2] = 240;
+      }
+    }
+    expect(frameSharpness(sharp, 1)).toBeGreaterThan(frameSharpness(blurry, 1));
+    expect(pickSharpestFrame([blurry, sharp])).toBe(sharp);
   });
 });

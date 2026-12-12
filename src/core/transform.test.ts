@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createTransform, dragTransform, scaleTransform, stepTransform } from './transform';
+import { createTransform, dragTransform, moveTransform, placeTransform, scaleTransform, stepTransform } from './transform';
 
 describe('홀로그램 자세', () => {
   it('끌면 돌아가고, 끈 속도가 관성으로 남는다', () => {
@@ -42,5 +42,17 @@ describe('홀로그램 자세', () => {
     expect(scaleTransform(t, 0)).toBe(t);
     expect(scaleTransform(t, Number.NaN)).toBe(t);
     expect(stepTransform(t, 0, true)).toBe(t);
+  });
+
+  it('방 공간 안 좌표(x, y, z)를 옮기고 범위 안에 가둔다', () => {
+    let t = moveTransform(createTransform(), 0.5, -0.3, 0.4);
+    expect(t.x).toBeCloseTo(0.5, 5);
+    expect(t.y).toBeCloseTo(-0.3, 5);
+    expect(t.z).toBeCloseTo(0.4, 5);
+
+    t = placeTransform(t, 10, -10, 10);
+    expect(t.x).toBeLessThanOrEqual(1.6);
+    expect(t.y).toBeGreaterThanOrEqual(-0.9);
+    expect(t.z).toBeLessThanOrEqual(1.5);
   });
 });

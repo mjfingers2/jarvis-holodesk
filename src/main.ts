@@ -15,6 +15,8 @@ import { emptyPoseState, trackPose, type HandAction, type HandPose, type PoseSta
 import {
   createTransform,
   dragTransform,
+  moveTransform,
+  placeTransform,
   scaleTransform,
   stepTransform,
   type Transform,
@@ -23,7 +25,8 @@ import { aimWheel, noWheel, openWheel, pickWheel, type Wheel } from './core/whee
 import { measure, type Size } from './core/measure';
 import { measureBody, MATERIALS, type Body } from './core/volume';
 import { measureMotion, sampleHand, type HandSample, type Motion } from './core/telemetry';
-import { readLight, type Light } from './core/imagestats';
+import { pickSharpestFrame, readLight, type Light } from './core/imagestats';
+import { createSmoother, smoothFace, smoothHands } from './core/smooth';
 import { bakeParts, stackPlan, type Part } from './core/mesh';
 import { toGLB } from './core/glb';
 import { makeProduct } from './core/product';
@@ -138,6 +141,9 @@ let twoHandBefore: TwoHandState = readTwoHands(null, null);
 let poseState: PoseState = emptyPoseState();
 let poseNow: HandPose = poseState.pose;
 let dragFrom: { x: number; y: number } | null = null;
+let grabFrom: { x: number; y: number; size: number } | null = null;
+let mousePanFrom: { x: number; y: number } | null = null;
+const smoother = createSmoother();
 let holdAt = 0;
 let holdFrom = { x: 0, y: 0 };
 let countdown: number | null = null;
@@ -252,6 +258,8 @@ async function openHolodesk(): Promise<void> {
   parent?.addEventListener('pointermove', onPointer);
   parent?.addEventListener('pointerdown', onPointer);
   parent?.addEventListener('pointerup', onPointer);
+  parent?.addEventListener('contextmenu', (e) => e.preventDefault());
+  parent?.addEventListener('wheel', onWheelZoom, { passive: false });
 
   if (!isDesktop()) {
     contactsInput.placeholder = '앱에서만 전화를 걸 수 있어요\n민수=01012345678';
@@ -318,10 +326,11 @@ function loop(now: number): void {
   const raw = hands?.read(video, now) ?? [];
   // 화면은 거울이라 좌우를 뒤집어야 손이 보이는 자리와 맞는다.
   const mirrored = raw.map((hand) => hand.map((p) => ({ x: 1 - p.x, y: p.y, z: p.z }) as HandPoint));
-  latestHands = mirrored;
+  const smooth = smoothHands(smoother, mirrored, now);
+  latestHands = smooth;
 
-  const handA = mirrored[0];
-  const handB = mirrored[1];
+  const handA = smooth[0];
+  const handB = smooth[1];
   const pinchA = handA ? readPinch(handA, wasPinching) : mousePinch;
   const pinchB = handB ? readPinch(handB, wasPinchingB) : null;
   wasPinching = pinchA?.pinching ?? false;
@@ -333,30 +342,48 @@ function loop(now: number): void {
   poseNow = poseRead.pose;
 
   const twoHand = readTwoHands(pinchA, pinchB);
+  const grabbing = poseNow.shape === 'fist' && !twoHand.active && !wheel.open;
   if (poseRead.action && !twoHand.active) runGesture(poseRead.action);
   if (wheel.open && !wheelFromPinch) {
+    grabFrom = null;
     aimAndPick(pinchA);
   } else if (twoHand.active) {
+    grabFrom = null;
     const delta = twoHandDelta(twoHandBefore, twoHand);
     transform = scaleTransform(transform, delta.scale);
     transform = dragTransform(transform, delta.twist, 0, dt);
     releaseSingleHand();
+  } else if (grabbing) {
+    // 주먹을 쥐고 움직이면 내 방 공간 안에서 홀로그램을 원하는 자리(좌우·상하·앞뒤)로 옮겨 띄운다.
+    if (grabFrom) {
+      transform = moveTransform(
+        transform,
+        (poseNow.x - grabFrom.x) * 2.4,
+        -(poseNow.y - grabFrom.y) * 1.8,
+        (poseNow.size - grabFrom.size) * 4.2,
+      );
+    }
+    grabFrom = { x: poseNow.x, y: poseNow.y, size: poseNow.size };
+    releaseSingleHand(false);
   } else if (pinchA) {
+    grabFrom = null;
     applyOneHand(pinchA, now, dt);
   } else {
+    grabFrom = null;
     releaseSingleHand();
   }
   twoHandBefore = twoHand;
 
   if (sectionOn && pinchA) view = { ...view, clip: clamp01(1 - pinchA.y) };
 
-  if (faces && now - faceCheckedAt > 100) {
+  if (faces && now - faceCheckedAt > 90) {
     faceCheckedAt = now;
-    face = faces.read(video, now);
+    face = smoothFace(smoother, faces.read(video, now), now);
+    stage?.setViewer(face);
   }
   stage?.showGear(gearViews(handA ?? null));
 
-  const idle = !twoHand.active && !(pinchA?.pinching ?? false);
+  const idle = !grabbing && !twoHand.active && !(pinchA?.pinching ?? false);
   transform = stepTransform(transform, dt, idle && !wheel.open);
   stage?.apply(transform);
   stage?.setView(view);
@@ -364,7 +391,7 @@ function loop(now: number): void {
   drawHud(overlay.getContext('2d') as CanvasRenderingContext2D, {
     width: overlay.width,
     height: overlay.height,
-    hands: mirrored,
+    hands: smooth,
     pinch,
     desk,
     countdown,
@@ -378,17 +405,20 @@ function loop(now: number): void {
   const sample = sampleHand(handA ?? null, pinchA);
   motion = measureMotion(lastSample, sample, dt, motion.speedCmS);
   lastSample = sample;
-  if (camera && ++lightTick % 20 === 0) light = readLight(grabFrame(camera, 0.18));
+  if (camera && ++lightTick % 20 === 0) {
+    light = readLight(grabFrame(camera, 0.18));
+    stage?.setRoomLight(light.brightness, light.kelvin);
+  }
 
   drawInstruments(overlay.getContext('2d') as CanvasRenderingContext2D, {
     width: overlay.width,
     height: overlay.height,
     left: leftReadouts(),
-    right: rightReadouts(mirrored.length),
+    right: rightReadouts(smooth.length),
     bottom: bottomReadouts(),
   });
 
-  statHands.textContent = String(mirrored.length);
+  statHands.textContent = String(smooth.length);
   frames++;
   if (now - lastFpsAt > 500) {
     statFps.textContent = String(Math.round((frames * 1000) / (now - lastFpsAt)));
@@ -454,7 +484,7 @@ function runGesture(action: HandAction): void {
       if (view.explode > 0) toggleExplode();
       return;
     case 'grab':
-      showToast('주먹 — 홀로그램을 붙잡았어요');
+      showToast('주먹 — 방 안에서 원하는 자리로 옮겨 보세요');
       return;
     case 'release':
       showToast('놓았어요');
@@ -554,12 +584,31 @@ function onPointer(event: Event): void {
   if (hands) return; // 손 추적이 되면 마우스는 안 쓴다
   const e = event as PointerEvent;
   const rect = overlay.getBoundingClientRect();
+  const nx = (e.clientX - rect.left) / rect.width;
+  const ny = (e.clientY - rect.top) / rect.height;
+
+  // 오른클릭 또는 Shift+드래그는 방 공간 위치 이동
+  if (e.buttons === 2 || (e.buttons === 1 && e.shiftKey)) {
+    if (mousePanFrom) {
+      transform = moveTransform(transform, (nx - mousePanFrom.x) * 2.4, -(ny - mousePanFrom.y) * 1.8, 0);
+    }
+    mousePanFrom = { x: nx, y: ny };
+    mousePinch = { x: nx, y: ny, pinching: false, strength: 0 };
+    return;
+  }
+  mousePanFrom = null;
   mousePinch = {
-    x: (e.clientX - rect.left) / rect.width,
-    y: (e.clientY - rect.top) / rect.height,
+    x: nx,
+    y: ny,
     pinching: e.buttons === 1,
     strength: e.buttons === 1 ? 1 : 0,
   };
+}
+
+function onWheelZoom(event: Event): void {
+  const e = event as WheelEvent;
+  e.preventDefault();
+  transform = moveTransform(transform, 0, 0, -e.deltaY * 0.002);
 }
 
 function resize(): void {
@@ -879,14 +928,32 @@ function startScan(): void {
     if (countdown > 0) return;
     window.clearInterval(countdownTimer ?? 0);
     countdownTimer = null;
-    window.setTimeout(() => {
-      countdown = null;
-      doScan();
-    }, 350);
+    void captureSharpScan();
   }, 1000);
 }
 
-function doScan(): void {
+/** 0.2초 남짓 동안 여러 장 찍어 손떨림 없이 제일 또렷한 한 장으로 스캔한다. */
+async function captureSharpScan(): Promise<void> {
+  if (!camera) {
+    countdown = null;
+    return;
+  }
+  const frames: ImageData[] = [grabFrame(camera)];
+  const currentFps = Number(statFps.textContent ?? '0');
+  if (currentFps >= 8) {
+    for (let i = 0; i < 2; i++) {
+      await wait(90);
+      if (!camera) break;
+      frames.push(grabFrame(camera));
+    }
+  } else {
+    await wait(250);
+  }
+  countdown = null;
+  doScan(pickSharpestFrame(frames));
+}
+
+function doScan(bestFrame?: ImageData): void {
   if (!camera) return;
   if (!background) {
     captureBackground();
@@ -894,11 +961,18 @@ function doScan(): void {
     return;
   }
 
-  const result = scanObject(grabFrame(camera), background, { hands: latestHands, face });
+  const result = scanObject(bestFrame ?? grabFrame(camera), background, { hands: latestHands, face });
   if (!result) {
     showToast('물건을 못 찾았어요. 배경과 색이 다른 물건을 화면 가운데에 들어 보세요.');
     return;
   }
+
+  // 물건이 놓여 있던 방 안 자리에서 그대로 홀로그램이 떠오른다.
+  const { box, width, height } = result.cutout;
+  const cx = (box.x0 + box.x1) / 2 / Math.max(1, width);
+  const cy = (box.y0 + box.y1) / 2 / Math.max(1, height);
+  transform = placeTransform(transform, (cx - 0.5) * 1.65, (0.5 - cy) * 1.0, 0.08);
+  stage?.apply(transform);
 
   const index = scans.length + 1;
   const scan: Scan = { id: `scan-${index}`, label: `SCAN ${String(index).padStart(2, '0')}`, result };
@@ -1067,6 +1141,8 @@ function mergeScans(): void {
     texture: i === 0 ? bottom.result.texture : top.result.texture,
     meshTexture: i === 0 ? bottom.result.meshTexture : top.result.meshTexture,
   }));
+  transform = placeTransform(transform, 0, 0, 0);
+  stage?.apply(transform);
   const product = makeProduct(bottom.label, top.label);
   showParts(plan, product.name, GOLD);
 

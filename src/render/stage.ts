@@ -1,6 +1,8 @@
 /**
- * 홀로그램을 웹캠 화면 위에 띄운다 (Three.js).
- * 보기 방식(채움·뼈대·설계도·투시), 부품 펼치기, 단면 자르기, 생겨나는 연출을 맡는다.
+ * 홀로그램을 웹캠 속 "내가 사는 방 공간" 에 띄운다 (Three.js).
+ * - 고개 움직임에 맞춘 시차(Parallax)로 허공에 떠 있는 입체감
+ * - 방 밝기·색온도 동기화 + 바닥 투영 링·빛기둥·접촉 그림자 + 공중 부유
+ * - 보기 방식(채움·뼈대·설계도·투시), 부품 펼치기, 단면 자르기, 생겨나는 연출을 맡는다.
  * 밖에서 쓰는 것: createStage 하나.
  */
 
@@ -25,11 +27,21 @@ export interface ViewOptions {
   readonly clip: number | null;
 }
 
+export interface ViewerPose {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+}
+
 export interface Stage {
   /** 부품들을 올린다. null 이면 비운다. */
   show(parts: readonly Part[] | null, color: number): void;
   setView(options: ViewOptions): void;
   apply(transform: Transform): void;
+  /** 보는 사람(얼굴) 위치에 맞춰 시차를 준다 */
+  setViewer(viewer: ViewerPose | null): void;
+  /** 내 방 밝기·색온도를 홀로그램 조명에 반영한다 */
+  setRoomLight(brightness: number, kelvin: number): void;
   /** 몸에 붙는 장비들을 놓는다 (홀로그램과 따로 움직인다) */
   showGear(items: readonly GearView[]): void;
   /** 지금 올라와 있는 것 전체가 차지하는 상자 */
@@ -47,6 +59,9 @@ const BLOOM = { strength: 0.62, radius: 0.55, threshold: 0.5 };
 const BLOOM_MIN_FPS = 26;
 /** fps 를 이만큼 지켜본 뒤에 끌지 말지 정한다 (초) */
 const BLOOM_WATCH_SECONDS = 2;
+
+const BASE_CAM = { x: 0, y: 0.72, z: 4.35 };
+const FLOOR_Y = -0.98;
 
 interface PartView {
   readonly mesh: THREE.Mesh;
@@ -71,6 +86,35 @@ function isSoftwareGpu(renderer: THREE.WebGLRenderer): boolean {
   }
 }
 
+/** 방 바닥(책상)에 떨어지는 부드러운 빛·그림자 원판 텍스처 */
+function makeGlowDiscTexture(): THREE.Texture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grad.addColorStop(0, 'rgba(95, 227, 255, 0.42)');
+    grad.addColorStop(0.45, 'rgba(95, 227, 255, 0.16)');
+    grad.addColorStop(0.75, 'rgba(10, 30, 50, 0.18)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** 색온도(2000~9000K)를 은은한 환경광 색으로 바꾼다 */
+function kelvinToColor(kelvin: number): THREE.Color {
+  const t = Math.min(1, Math.max(0, (kelvin - 2500) / 5500));
+  const warm = new THREE.Color(0xffe1be);
+  const cool = new THREE.Color(0xdcf5ff);
+  return warm.lerp(cool, t);
+}
+
 export function createStage(canvas: HTMLCanvasElement): Stage {
   const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
@@ -78,33 +122,74 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
-  camera.position.set(0, 0, 4);
+  camera.position.set(BASE_CAM.x, BASE_CAM.y, BASE_CAM.z);
+  camera.lookAt(0, -0.05, 0);
 
   const pivot = new THREE.Group();
   const content = new THREE.Group();
   pivot.add(content);
   scene.add(pivot);
 
-  scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-  scene.add(new THREE.HemisphereLight(0xf2fbff, 0x264458, 0.95));
+  const ambient = new THREE.AmbientLight(0xffffff, 0.55);
+  const hemi = new THREE.HemisphereLight(0xf2fbff, 0x264458, 0.95);
   const key = new THREE.DirectionalLight(0xffffff, 1.85);
   key.position.set(2, 3, 4);
-  scene.add(key);
   const rim = new THREE.DirectionalLight(0x5fe3ff, 1.15);
   rim.position.set(-3, 1, -2);
-  scene.add(rim);
+  scene.add(ambient, hemi, key, rim);
 
-  // 바닥 격자와 받침 고리 — 홀로그램이 떠 있어 보이게 하는 장치
-  const floor = new THREE.GridHelper(4, 16, 0x5fe3ff, 0x1d5a78);
+  // 방 바닥·책상 위에 투사되는 공간 앵커: 격자 + 회전 이중 고리 + 접촉 글로우 + 홀로그램 빛기둥
+  const floor = new THREE.GridHelper(2.6, 12, 0x5fe3ff, 0x164a63);
   (floor.material as THREE.Material).transparent = true;
-  (floor.material as THREE.Material).opacity = 0.22;
-  const base = new THREE.Mesh(
-    new THREE.RingGeometry(0.95, 1.02, 64),
-    new THREE.MeshBasicMaterial({ color: 0x5fe3ff, transparent: true, opacity: 0.5, side: THREE.DoubleSide }),
+  (floor.material as THREE.Material).opacity = 0.18;
+
+  const outerRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.92, 0.97, 64),
+    new THREE.MeshBasicMaterial({ color: 0x5fe3ff, transparent: true, opacity: 0.55, side: THREE.DoubleSide }),
   );
-  base.rotation.x = -Math.PI / 2;
+  outerRing.rotation.x = -Math.PI / 2;
+
+  const innerRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.62, 0.65, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0xaef2ff,
+      transparent: true,
+      opacity: 0.38,
+      wireframe: true,
+      side: THREE.DoubleSide,
+    }),
+  );
+  innerRing.rotation.x = -Math.PI / 2;
+
+  const glowTex = makeGlowDiscTexture();
+  const glowDisc = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.3, 2.3),
+    new THREE.MeshBasicMaterial({
+      map: glowTex,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  glowDisc.rotation.x = -Math.PI / 2;
+  glowDisc.position.y = 0.004;
+
+  // 바닥 링에서 떠 있는 홀로그램까지 이어지는 반투명 프로젝터 빛기둥
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0x5fe3ff,
+    transparent: true,
+    opacity: 0.07,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.92, 1, 32, 1, true), beamMat);
+  beam.position.y = 0.5;
+
   const stand = new THREE.Group();
-  stand.add(floor, base);
+  stand.add(floor, outerRing, innerRing, glowDisc, beam);
+  stand.position.y = FLOOR_Y;
   stand.visible = false;
   scene.add(stand);
 
@@ -140,6 +225,15 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   let materializeLeft = 0;
   let frame = 0;
   let lastAt = performance.now();
+
+  // 공간 배치 & 시차 목표값 (부드럽게 따라간다)
+  const targetPos = new THREE.Vector3(0, 0, 0);
+  const smoothPos = new THREE.Vector3(0, 0, 0);
+  let targetScale = 1;
+  let smoothScale = 1;
+  const targetCam = new THREE.Vector3(BASE_CAM.x, BASE_CAM.y, BASE_CAM.z);
+  let targetRoomColor = new THREE.Color(0xf2fbff);
+  let targetRoomIntensity = 0.95;
 
   function clear(): void {
     for (const view of views) {
@@ -249,7 +343,6 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       -((bounds.min[1] + bounds.max[1]) / 2 + spread / 2) * scale,
       -((bounds.min[2] + bounds.max[2]) / 2) * scale,
     );
-    stand.position.y = -((totalHeight + spread) / 2) * scale - 0.08;
   }
 
   /** 지금 보기 방식에 맞는 재료를 각 부품에 입힌다. */
@@ -331,8 +424,26 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   function apply(transform: Transform): void {
     pivot.rotation.y = transform.yaw;
     pivot.rotation.x = transform.pitch;
-    pivot.scale.setScalar(transform.scale);
-    stand.scale.setScalar(transform.scale);
+    targetScale = transform.scale;
+    targetPos.set(transform.x, transform.y, transform.z);
+  }
+
+  function setViewer(viewer: ViewerPose | null): void {
+    if (!viewer) {
+      targetCam.set(BASE_CAM.x, BASE_CAM.y, BASE_CAM.z);
+      return;
+    }
+    const dx = viewer.x - 0.5;
+    const dy = viewer.y - 0.5;
+    const depth = Math.min(0.45, Math.max(-0.35, (viewer.width - 0.18) * 2.4));
+    // 머리가 움직이는 반대쪽으로 카메라를 살짝 비켜 줘서 창문 너머 공간 시차를 만든다
+    targetCam.set(BASE_CAM.x - dx * 1.15, BASE_CAM.y - dy * 0.72, BASE_CAM.z - depth);
+  }
+
+  function setRoomLight(brightness: number, kelvin: number): void {
+    if (brightness <= 0 || kelvin <= 0) return;
+    targetRoomColor = kelvinToColor(kelvin);
+    targetRoomIntensity = 0.72 + Math.min(1, brightness / 100) * 0.55;
   }
 
   function resize(): void {
@@ -352,7 +463,38 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     const dt = Math.min(0.1, (now - lastAt) / 1000);
     lastAt = now;
 
+    // 1. 공중 부유 + 방 공간 위치 부드럽게 추적
+    const lerp = Math.min(1, dt * 10);
+    smoothPos.lerp(targetPos, lerp);
+    smoothScale += (targetScale - smoothScale) * lerp;
+    const hover = views.length > 0 ? Math.sin((now / 1000) * 1.7) * 0.032 : 0;
+
+    pivot.position.set(smoothPos.x, smoothPos.y + hover, smoothPos.z);
+    pivot.scale.setScalar(smoothScale);
+
+    // 2. 방 바닥 링·그림자·빛기둥이 떠 있는 물체 아래 바닥을 따라다닌다
+    if (stand.visible) {
+      const floorY = Math.min(FLOOR_Y, smoothPos.y - 0.72 * smoothScale);
+      stand.position.set(smoothPos.x, floorY, smoothPos.z);
+      const standScale = Math.max(0.55, Math.min(2.2, smoothScale * 0.92));
+      stand.scale.setScalar(standScale);
+      outerRing.rotation.z += dt * 0.22;
+      innerRing.rotation.z -= dt * 0.45;
+
+      const elevation = Math.max(0.15, (smoothPos.y + hover - floorY) / standScale);
+      beam.scale.set(1, elevation, 1);
+      beam.position.y = elevation * 0.5;
+      beamMat.opacity = Math.max(0.03, Math.min(0.11, 0.14 / (1 + elevation * 0.5)));
+    }
+
+    // 3. 머리 추적 시차 카메라 & 방 조명 부드러운 반영
+    camera.position.lerp(targetCam, Math.min(1, dt * 7));
+    camera.lookAt(smoothPos.x * 0.25, smoothPos.y * 0.2 - 0.05, smoothPos.z * 0.15);
+    hemi.color.lerp(targetRoomColor, Math.min(1, dt * 2));
+    hemi.intensity += (targetRoomIntensity - hemi.intensity) * Math.min(1, dt * 2);
+
     gearLayer.update(gear, now / 1000);
+    dust?.setCenter(smoothPos.x, smoothPos.y, smoothPos.z);
     dust?.update(dt, views.length > 0 ? 1 : 0.3);
 
     if (materializeLeft > 0 && views.length > 0) {
@@ -388,6 +530,8 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     show,
     setView,
     apply,
+    setViewer,
+    setRoomLight,
     showGear(items) {
       gear = items;
     },
@@ -396,6 +540,17 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     dispose() {
       cancelAnimationFrame(frame);
       clear();
+      floor.geometry.dispose();
+      (floor.material as THREE.Material).dispose();
+      outerRing.geometry.dispose();
+      (outerRing.material as THREE.Material).dispose();
+      innerRing.geometry.dispose();
+      (innerRing.material as THREE.Material).dispose();
+      glowDisc.geometry.dispose();
+      (glowDisc.material as THREE.Material).dispose();
+      glowTex.dispose();
+      beam.geometry.dispose();
+      beamMat.dispose();
       gearLayer.dispose();
       dust?.dispose();
       composer.dispose();

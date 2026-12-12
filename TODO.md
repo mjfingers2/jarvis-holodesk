@@ -7,6 +7,7 @@
 - [ ] 손 모양 동작을 실제 손으로 한 번 더 확인 (지금은 단위 테스트 11개로만 확인했다. 가짜 웹캠에는 손이 안 나온다)
 
 ## 끝난 것
+- [x] 손·얼굴 떨림 제거(One-Euro Filter) + 스캔 베스트 컷 + 공간 시차·투영 빛기둥·방 조명 동기화·주먹 공간 배치 — `core/smooth.ts`, `core/imagestats.ts`, `core/transform.ts`, `render/stage.ts` (2026-12-12)
 - [x] 스캔 품질 대폭 개선 (손 뼈대 기반 손 제거, 얼굴·몸통 회피, 그림자 억제, 3D용 경계 채움 불투명 텍스처로 구멍·색 변질 제거, 비대칭 실루엣 입체 3D + 사각 단면, 카드 모양 전환 및 X 삭제) — `core/silhouette.ts`, `core/mesh.ts`, `vision/scan.ts`, `render/stage.ts` (2026-12-12)
 - [x] 두 손으로 크기 조절(양손 집기 사이 거리) — `core/gesture.ts`
 - [x] 손 모양 동작 (주먹·보자기·가리키기·브이·엄지척, 쓸기·밀기·당기기) — `core/handpose.ts` (2026-12-12)
