@@ -106,11 +106,11 @@ export function revolve(
 }
 
 /**
- * 오려 낸 실루엣(Cutout) 그대로 앞뒤가 둥글게 부푼 입체 3D 덩어리를 만든다.
- * 비대칭 물건·스마트폰·가위·인형 등도 실루엣과 사진 색이 망가지지 않는다.
+ * 오려 낸 실루엣(Cutout) 그대로 정확한 유클리드 거리 기반 입체 3D 덩어리를 만든다.
+ * 비대칭 물건·가위·인형 등도 납작한 종잇장이나 구겨진 모양 없이 매끈한 볼륨으로 나온다.
  * 가로 폭은 1, 세로는 box 비율(aspect), 바닥이 y=0.
  */
-export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols?: number, rows?: number): Mesh {
+export function inflateCutout(cutout: Cutout, maxDepth = 0.36, cols?: number, rows?: number): Mesh {
   const { box, mask, width } = cutout;
   const bw = Math.max(1, box.x1 - box.x0 + 1);
   const bh = Math.max(1, box.y1 - box.y0 + 1);
@@ -150,12 +150,11 @@ export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols?: number, ro
   }
   if (!anyInside) return emptyMesh();
 
-  // 꼭짓점 (gridCols+1) * (gridRows+1) 에서 바깥 경계까지의 최단 거리 계산 (BFS)
+  // 꼭짓점 (gridCols+1) * (gridRows+1) 에서 바깥 경계까지의 정확한 2D 유클리드 거리 계산 (단위: 3D 폭 1 기준)
   const vxCount = gridCols + 1;
   const vyCount = gridRows + 1;
   const totalVerts = vxCount * vyCount;
-  const dist = new Float32Array(totalVerts).fill(-1);
-  const queue: number[] = [];
+  const isInsideVert = new Uint8Array(totalVerts);
 
   for (let gy = 0; gy < vyCount; gy++) {
     for (let gx = 0; gx < vxCount; gx++) {
@@ -174,32 +173,17 @@ export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols?: number, ro
           }
         }
       }
-      const vi = gy * vxCount + gx;
-      if (!touchesIn || touchesOut) {
-        dist[vi] = 0;
-        if (touchesIn) queue.push(vi);
+      if (touchesIn && !touchesOut) {
+        isInsideVert[gy * vxCount + gx] = 1;
       }
     }
   }
 
-  for (let head = 0; head < queue.length; head++) {
-    const vi = queue[head] as number;
-    const gx = vi % vxCount;
-    const gy = (vi - gx) / vxCount;
-    const nextDist = (dist[vi] ?? 0) + 1;
-    const neighbors = [
-      gx > 0 ? vi - 1 : -1,
-      gx < gridCols ? vi + 1 : -1,
-      gy > 0 ? vi - vxCount : -1,
-      gy < gridRows ? vi + vxCount : -1,
-    ];
-    for (const ni of neighbors) {
-      if (ni < 0 || (dist[ni] ?? -1) >= 0) continue;
-      dist[ni] = nextDist;
-      queue.push(ni);
-    }
-  }
+  const stepX = 1 / gridCols;
+  const stepY = aspect / gridRows;
+  const dist = computeEuclideanDistance2D(isInsideVert, vxCount, vyCount, stepX, stepY);
 
+  // 거리장을 가볍게 스무딩해 격자 계단 자국을 없앤다 (경계 0 은 고정)
   for (let pass = 0; pass < 2; pass++) {
     const prev = dist.slice();
     for (let gy = 1; gy < gridRows; gy++) {
@@ -217,18 +201,16 @@ export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols?: number, ro
     }
   }
 
-  let maxDist = 1;
+  let maxDist = 1e-4;
   for (let i = 0; i < totalVerts; i++) {
     const d = dist[i] ?? 0;
     if (d > maxDist) maxDist = d;
   }
 
-  const bevel = Math.max(1.5, Math.min(maxDist, Math.min(gridCols, gridRows) * 0.3));
-  // 얇은 물건(연필 등)은 실제 굵기에 맞게 얇고 둥글게, 넓은 물건은 볼록하게 두께를 잡는다
-  const bodyRatio = clamp01((maxDist / Math.max(1, gridCols)) * 2.4);
-  const halfDepth = Math.min(maxDepth * 0.5, Math.max(0.035, bodyRatio * maxDepth * 0.5));
+  // 실제 반폭(maxDist)에 비례한 자연스러운 3D 반두께 (연필처럼 얇은 건 원기둥 반지름과 1:1, 넓은 건 maxDepth/2 안쪽)
+  const halfDepth = Math.min(maxDepth * 0.5, Math.max(0.03, maxDist * 0.92));
+  const bevel = Math.max(stepX * 1.5, Math.min(maxDist, halfDepth * 1.15));
 
-  // 앞면과 뒷면 점 생성 (경계점 dist === 0 은 z=0 이라 앞·뒤가 딱 맞물림)
   const usedFront = new Int32Array(totalVerts).fill(-1);
   const usedBack = new Int32Array(totalVerts).fill(-1);
   const positions: number[] = [];
@@ -243,14 +225,14 @@ export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols?: number, ro
     const d = Math.max(0, dist[vi] ?? 0);
     const t = clamp01(d / bevel);
     const dome = Math.sqrt(Math.max(0, 1 - (1 - t) * (1 - t)));
-    const extra = 0.16 * clamp01(d / maxDist);
-    const z = (front ? 1 : -1) * halfDepth * (dome * 0.85 + extra);
+    const extra = 0.14 * clamp01(d / maxDist);
+    const z = (front ? 1 : -1) * halfDepth * (dome * 0.86 + extra);
 
     const x = gx / gridCols - 0.5;
     const y = (1 - gy / gridRows) * aspect;
     const idx = positions.length / 3;
     positions.push(x, y, z);
-    uvs.push(clampRange(gx / gridCols, 0.005, 0.995), clampRange(gy / gridRows, 0.005, 0.995));
+    uvs.push(clampRange(gx / gridCols, 0.008, 0.992), clampRange(gy / gridRows, 0.008, 0.992));
     table[vi] = idx;
     return idx;
   };
@@ -284,6 +266,370 @@ export function inflateCutout(cutout: Cutout, maxDepth = 0.34, cols?: number, ro
     uvs: new Float32Array(uvs),
     indices: new Uint32Array(indices),
   };
+}
+
+export interface OrientedBox {
+  /** box 내부 로컬 픽셀 중심 (0..bw-1, 0..bh-1) */
+  readonly cx: number;
+  readonly cy: number;
+  /** 회전된 직사각형의 반폭·반높이 (픽셀) */
+  readonly halfW: number;
+  readonly halfH: number;
+  /** 회전 각도 (라디안, -pi/4 .. pi/4) */
+  readonly angle: number;
+  /** 직사각형 면적 대비 물건 픽셀 채움률 (0..1) */
+  readonly fill: number;
+  /** 직육면체(지우개·상자·스마트폰 등)로 볼 수 있는지 */
+  readonly isBox: boolean;
+}
+
+/**
+ * 물건 마스크를 감싸는 최소 면적 회전 직사각형(OBB)을 찾고,
+ * 지우개·상자·스마트폰처럼 반듯한 직육면체 물건인지 판정한다.
+ * 똑바로 들든 비스듬히 기울여 들든 각도에 상관없이 정확히 잡아낸다.
+ */
+export function detectOrientedBox(cutout: Cutout): OrientedBox {
+  const { box, mask, width } = cutout;
+  const bw = Math.max(1, box.x1 - box.x0 + 1);
+  const bh = Math.max(1, box.y1 - box.y0 + 1);
+
+  if (cutout.pixels < 16 || bw < 4 || bh < 4) {
+    return { cx: bw / 2, cy: bh / 2, halfW: bw / 2, halfH: bh / 2, angle: 0, fill: 0, isBox: false };
+  }
+
+  // 경계 픽셀만 모아도 외접 직사각형 범위는 전체 픽셀과 100% 동일하며 훨씬 빠르다
+  const bxPts: number[] = [];
+  const byPts: number[] = [];
+  for (let ly = 0; ly < bh; ly++) {
+    const gy = box.y0 + ly;
+    for (let lx = 0; lx < bw; lx++) {
+      const gx = box.x0 + lx;
+      const idx = gy * width + gx;
+      if (mask[idx] !== 1) continue;
+      const isEdge =
+        lx === 0 ||
+        lx === bw - 1 ||
+        ly === 0 ||
+        ly === bh - 1 ||
+        mask[idx - 1] !== 1 ||
+        mask[idx + 1] !== 1 ||
+        mask[idx - width] !== 1 ||
+        mask[idx + width] !== 1;
+      if (isEdge) {
+        bxPts.push(lx);
+        byPts.push(ly);
+      }
+    }
+  }
+
+  let bestArea = Infinity;
+  let bestAngle = 0;
+  let bestUMin = 0;
+  let bestUMax = bw - 1;
+  let bestVMin = 0;
+  let bestVMax = bh - 1;
+
+  for (let deg = -45; deg < 45; deg += 1) {
+    const rad = (deg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    let uMin = Infinity;
+    let uMax = -Infinity;
+    let vMin = Infinity;
+    let vMax = -Infinity;
+    for (let i = 0; i < bxPts.length; i++) {
+      const px = bxPts[i]!;
+      const py = byPts[i]!;
+      const u = px * c + py * s;
+      const v = -px * s + py * c;
+      if (u < uMin) uMin = u;
+      if (u > uMax) uMax = u;
+      if (v < vMin) vMin = v;
+      if (v > vMax) vMax = v;
+    }
+    const area = (uMax - uMin + 1) * (vMax - vMin + 1);
+    if (area < bestArea) {
+      bestArea = area;
+      bestAngle = rad;
+      bestUMin = uMin;
+      bestUMax = uMax;
+      bestVMin = vMin;
+      bestVMax = vMax;
+    }
+  }
+
+  const obbW = Math.max(1, bestUMax - bestUMin + 1);
+  const obbH = Math.max(1, bestVMax - bestVMin + 1);
+  const uMid = (bestUMin + bestUMax) / 2;
+  const vMid = (bestVMin + bestVMax) / 2;
+  const c = Math.cos(bestAngle);
+  const s = Math.sin(bestAngle);
+  const cx = uMid * c - vMid * s;
+  const cy = uMid * s + vMid * c;
+  const fill = clamp01(cutout.pixels / (obbW * obbH));
+
+  // 동그란 원/타원(fill ≈ 0.785)과 네모 직사각형을 구분하기 위해 4개 모퉁이 영역 채움률을 확인한다
+  const cornerHits = [0, 0, 0, 0];
+  const cornerTotals = [0, 0, 0, 0];
+  const step = Math.max(1, Math.floor(Math.min(bw, bh) / 40));
+  const halfW = (obbW - 1) / 2;
+  const halfH = (obbH - 1) / 2;
+
+  for (let ly = 0; ly < bh; ly += step) {
+    for (let lx = 0; lx < bw; lx += step) {
+      const dx = lx - cx;
+      const dy = ly - cy;
+      const u = dx * c + dy * s;
+      const v = -dx * s + dy * c;
+      if (Math.abs(u) > halfW || Math.abs(v) > halfH) continue;
+      if (Math.abs(u) < halfW * 0.55 || Math.abs(v) < halfH * 0.55) continue;
+      const q = (u >= 0 ? 1 : 0) + (v >= 0 ? 2 : 0);
+      cornerTotals[q] = (cornerTotals[q] ?? 0) + 1;
+      if (mask[(box.y0 + ly) * width + (box.x0 + lx)] === 1) {
+        cornerHits[q] = (cornerHits[q] ?? 0) + 1;
+      }
+    }
+  }
+
+  const cornerRates = cornerTotals
+    .map((tot, idx) => (tot > 0 ? (cornerHits[idx] ?? 0) / tot : 0))
+    .sort((a, b) => b - a);
+  // 손가락이 아래쪽 모퉁이 1~2개를 가렸어도 나머지 두 모퉁이가 각지게 차 있으면 직육면체다!
+  const topTwoCorners = ((cornerRates[0] ?? 0) + (cornerRates[1] ?? 0)) / 2;
+  const thirdCorner = cornerRates[2] ?? 0;
+  const elongation = Math.max(obbW, obbH) / Math.max(1, Math.min(obbW, obbH));
+
+  // 연필처럼 아주 가늘고 긴 막대(elongation > 4.2)는 제외하고, 지우개·상자·스마트폰을 직육면체로 판정
+  const isBox =
+    elongation <= 4.2 &&
+    ((fill >= 0.8 && topTwoCorners >= 0.62 && thirdCorner >= 0.42) ||
+      (fill >= 0.86 && topTwoCorners >= 0.7));
+
+  return {
+    cx,
+    cy,
+    halfW: Math.max(0.5, halfW),
+    halfH: Math.max(0.5, halfH),
+    angle: bestAngle,
+    fill,
+    isBox,
+  };
+}
+
+/**
+ * 지우개·상자·스마트폰 같은 사각형 물건을 위한 "진짜 각진 6면 직육면체" 3D 메쉬를 만든다.
+ * - 앞·뒤·상·하·좌·우 6면이 유리판처럼 평평하고 모서리 각이 칼같이 살아 있다(구겨짐 0%).
+ * - 손가락에 가려져 살짝 파였던 귀퉁이도 반듯한 직육면체로 깨끗하게 복원한다.
+ * - 깊이 맵이 있으면 전체 평면의 앞뒤 기울기만 매끈하게 반영한다.
+ */
+export function buildBoxMesh(
+  cutout: Cutout,
+  options: {
+    readonly obb?: OrientedBox;
+    readonly thicknessRatio?: number;
+    readonly tiltX?: number;
+    readonly tiltY?: number;
+  } = {},
+): Mesh {
+  const { box } = cutout;
+  const bw = Math.max(1, box.x1 - box.x0 + 1);
+  const bh = Math.max(1, box.y1 - box.y0 + 1);
+  if (cutout.pixels === 0) return emptyMesh();
+
+  const aspect = bh / bw;
+  const obb = options.obb ?? detectOrientedBox(cutout);
+  const c = Math.cos(obb.angle);
+  const s = Math.sin(obb.angle);
+
+  // 로컬 회전 직사각형의 네 꼭짓점: TL(-,+), TR(+,+), BR(+,-), BL(-,-) (픽셀 공간: +v 는 아래쪽)
+  const localCorners: readonly [number, number][] = [
+    [-obb.halfW, -obb.halfH], // 0: TL
+    [obb.halfW, -obb.halfH], // 1: TR
+    [obb.halfW, obb.halfH], // 2: BR
+    [-obb.halfW, obb.halfH], // 3: BL
+  ];
+
+  const rawPts = localCorners.map(([lu, lv]) => {
+    const px = obb.cx + lu * c - lv * s;
+    const py = obb.cy + lu * s + lv * c;
+    const u = px / Math.max(1, bw - 1);
+    const v = py / Math.max(1, bh - 1);
+    return {
+      x: px / bw - 0.5,
+      y: (1 - py / bh) * aspect,
+      u: clampRange(u, 0.01, 0.99),
+      v: clampRange(v, 0.01, 0.99),
+    };
+  });
+
+  // 바닥을 y = 0 에 맞추고 가로 중심을 x = 0 에 맞춘다
+  let minY = Infinity;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const pt of rawPts) {
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+  }
+  const midX = (minX + maxX) / 2;
+  const corners = rawPts.map((pt) => ({
+    x: pt.x - midX,
+    y: pt.y - minY,
+    u: pt.u,
+    v: pt.v,
+  }));
+
+  // 중심 UV (옆면·뒷면 색상이 경계 배경에 오염되지 않게 안쪽으로 살짝 당길 때 사용)
+  const centerU = clampRange(obb.cx / Math.max(1, bw - 1), 0.05, 0.95);
+  const centerV = clampRange(obb.cy / Math.max(1, bh - 1), 0.05, 0.95);
+
+  const edgeW = Math.hypot(corners[1]!.x - corners[0]!.x, corners[1]!.y - corners[0]!.y);
+  const edgeH = Math.hypot(corners[3]!.x - corners[0]!.x, corners[3]!.y - corners[0]!.y);
+  const shortSide = Math.max(0.08, Math.min(edgeW, edgeH));
+  const ratio = options.thicknessRatio ?? 0.44;
+  const halfZ = clampRange(shortSide * ratio * 0.5, 0.06, 0.28);
+  const tiltX = options.tiltX ?? 0;
+  const tiltY = options.tiltY ?? 0;
+  const midY = (corners[0]!.y + corners[2]!.y) / 2;
+
+  const planeZ = (x: number, y: number): number => tiltX * x + tiltY * (y - midY);
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const pushVert = (x: number, y: number, z: number, u: number, v: number): number => {
+    const id = positions.length / 3;
+    positions.push(x, y, z);
+    uvs.push(clampRange(u, 0.01, 0.99), clampRange(v, 0.01, 0.99));
+    return id;
+  };
+
+  // 1) 앞면 (Front, +z): 평평하고 반듯한 지우개 정면 사진 그대로
+  const f = corners.map((p) => pushVert(p.x, p.y, planeZ(p.x, p.y) + halfZ, p.u, p.v));
+  indices.push(f[0]!, f[3]!, f[1]!, f[1]!, f[3]!, f[2]!);
+
+  // 2) 뒷면 (Back, -z): 가장자리 안쪽 깨끗한 본체 색상이 매핑된 평평한 뒷면
+  const b = corners.map((p) => {
+    const bu = p.u * 0.92 + centerU * 0.08;
+    const bv = p.v * 0.92 + centerV * 0.08;
+    return pushVert(p.x, p.y, planeZ(p.x, p.y) - halfZ, bu, bv);
+  });
+  indices.push(b[1]!, b[2]!, b[0]!, b[0]!, b[2]!, b[3]!);
+
+  // 3) 4개의 수직 옆면 (독립 정점이라 모서리 법선이 칼같이 각지게 살아난다!)
+  // 변을 12등분해 케이스+지우개처럼 투톤인 물건도 옆면 색 경계가 정확히 이어지게 한다.
+  const SUB = 12;
+  const sideEdges: readonly [number, number][] = [
+    [0, 1], // 윗면
+    [1, 2], // 오른쪽면
+    [2, 3], // 아랫면
+    [3, 0], // 왼쪽면
+  ];
+
+  for (const [ia, ib] of sideEdges) {
+    const pa = corners[ia]!;
+    const pb = corners[ib]!;
+    for (let sIdx = 0; sIdx < SUB; sIdx++) {
+      const t0 = sIdx / SUB;
+      const t1 = (sIdx + 1) / SUB;
+      const x0 = pa.x + (pb.x - pa.x) * t0;
+      const y0 = pa.y + (pb.y - pa.y) * t0;
+      const x1 = pa.x + (pb.x - pa.x) * t1;
+      const y1 = pa.y + (pb.y - pa.y) * t1;
+
+      const u0 = (pa.u + (pb.u - pa.u) * t0) * 0.93 + centerU * 0.07;
+      const v0 = (pa.v + (pb.v - pa.v) * t0) * 0.93 + centerV * 0.07;
+      const u1 = (pa.u + (pb.u - pa.u) * t1) * 0.93 + centerU * 0.07;
+      const v1 = (pa.v + (pb.v - pa.v) * t1) * 0.93 + centerV * 0.07;
+
+      const z0 = planeZ(x0, y0);
+      const z1 = planeZ(x1, y1);
+
+      const af = pushVert(x0, y0, z0 + halfZ, u0, v0);
+      const bf = pushVert(x1, y1, z1 + halfZ, u1, v1);
+      const bb = pushVert(x1, y1, z1 - halfZ, u1, v1);
+      const ab = pushVert(x0, y0, z0 - halfZ, u0, v0);
+      indices.push(af, bf, bb, af, bb, ab);
+    }
+  }
+
+  const positionArray = new Float32Array(positions);
+  return {
+    positions: positionArray,
+    normals: computeNormals(positionArray, indices),
+    uvs: new Float32Array(uvs),
+    indices: new Uint32Array(indices),
+  };
+}
+
+/**
+ * 2D 격자에서 바깥(inside===0)까지의 정확한 유클리드 거리(Exact 2D EDT)를 O(W*H) 만에 구한다.
+ */
+export function computeEuclideanDistance2D(
+  inside: Uint8Array,
+  w: number,
+  h: number,
+  stepX: number,
+  stepY: number,
+): Float32Array {
+  const INF = 1e9;
+  const g = new Float32Array(w * h);
+
+  // 1단계: 세로 방향 1D 거리 제곱
+  for (let x = 0; x < w; x++) {
+    let d = INF;
+    for (let y = 0; y < h; y++) {
+      d = inside[y * w + x] === 1 ? d + stepY : 0;
+      g[y * w + x] = d * d;
+    }
+    d = INF;
+    for (let y = h - 1; y >= 0; y--) {
+      d = inside[y * w + x] === 1 ? d + stepY : 0;
+      const d2 = d * d;
+      if (d2 < (g[y * w + x] ?? INF)) g[y * w + x] = d2;
+    }
+  }
+
+  // 2단계: 가로 방향 하단 포락선(Lower Envelope of Parabolas)
+  const out = new Float32Array(w * h);
+  const v = new Int32Array(w);
+  const z = new Float32Array(w + 1);
+  const sx2 = stepX * stepX;
+
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    let k = 0;
+    v[0] = 0;
+    z[0] = -INF;
+    z[1] = INF;
+
+    for (let q = 1; q < w; q++) {
+      const fq = (g[row + q] ?? 0) + q * q * sx2;
+      let s = 0;
+      while (k >= 0) {
+        const vk = v[k] ?? 0;
+        const fvk = (g[row + vk] ?? 0) + vk * vk * sx2;
+        s = (fq - fvk) / (2 * (q - vk) * sx2);
+        if (s > (z[k] ?? -INF)) break;
+        k--;
+      }
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = INF;
+    }
+
+    k = 0;
+    for (let q = 0; q < w; q++) {
+      while ((z[k + 1] ?? INF) < q) k++;
+      const vk = v[k] ?? 0;
+      const dx = (q - vk) * stepX;
+      out[row + q] = Math.sqrt(Math.max(0, dx * dx + (g[row + vk] ?? 0)));
+    }
+  }
+
+  return out;
 }
 
 /**

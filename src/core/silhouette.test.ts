@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractObject, type Frame } from './silhouette';
+import { cutoutFromMask, extractObject, type Frame } from './silhouette';
 
 const W = 40;
 const H = 60;
@@ -280,5 +280,85 @@ describe('extractObject', () => {
     );
     expect(cut).not.toBeNull();
     expect(cut?.box).toEqual({ x0: 36, y0: 12, x1: 42, y1: 46 });
+  });
+
+  it('얼굴 바로 앞에 큰 빨간 지우개를 손으로 쥐고 들어도 윗부분이 잘리거나 밑부분이 손에 파먹히지 않는다', () => {
+    const bw = 100;
+    const bh = 100;
+    const bgData = new Uint8ClampedArray(bw * bh * 4);
+    const frData = new Uint8ClampedArray(bw * bh * 4);
+    for (let i = 0; i < bw * bh; i++) {
+      bgData[i * 4] = 220;
+      bgData[i * 4 + 1] = 220;
+      bgData[i * 4 + 2] = 215;
+      bgData[i * 4 + 3] = 255;
+      frData[i * 4] = 220;
+      frData[i * 4 + 1] = 220;
+      frData[i * 4 + 2] = 215;
+      frData[i * 4 + 3] = 255;
+    }
+
+    const paint = (x0: number, y0: number, x1: number, y1: number, rgb: [number, number, number]): void => {
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const p = (y * bw + x) * 4;
+          frData[p] = rgb[0];
+          frData[p + 1] = rgb[1];
+          frData[p + 2] = rgb[2];
+        }
+      }
+    };
+
+    // 뒤에 움직인 얼굴 살색(x=25..75, y=15..65)
+    paint(25, 15, 75, 65, [210, 150, 125]);
+    // 얼굴 한가운데를 가린 큰 빨간 지우개(x=30..70, y=22..56)
+    paint(30, 22, 70, 56, [205, 42, 45]);
+    // 지우개 아래에 붙은 손가락 살색(x=44..56, y=57..80) — 단, 손 뼈대는 지우개 밑(y=50..56)까지 살짝 겹침!
+    paint(44, 57, 56, 80, [208, 148, 122]);
+
+    const fakeHand = Array.from({ length: 21 }, (_, idx) => {
+      if (idx === 0) return { x: 50 / bw, y: 78 / bh };
+      if (idx === 9) return { x: 50 / bw, y: 64 / bh };
+      return { x: (45 + (idx % 5) * 2.5) / bw, y: (51 + Math.floor(idx / 5) * 4) / bh };
+    });
+    const fakeFace = { x: 0.5, y: 0.38, width: 0.46, height: 0.46 };
+
+    const cut = extractObject(
+      { data: frData, width: bw, height: bh },
+      { data: bgData, width: bw, height: bh },
+      { rows: 16, hands: [fakeHand], face: fakeFace },
+    );
+
+    expect(cut).not.toBeNull();
+    if (!cut) return;
+    // 지우개 꼭대기(y=22)부터 바닥(y=56)까지 잘리지 않고 온전히 잡혀야 한다
+    expect(cut.box.x0).toBeLessThanOrEqual(31);
+    expect(cut.box.x1).toBeGreaterThanOrEqual(69);
+    expect(cut.box.y0).toBeLessThanOrEqual(23);
+    expect(cut.box.y1).toBeLessThanOrEqual(56);
+    // 손 뼈대와 겹쳤던 빨간 지우개 하단 중심(x=50, y=53)도 파먹히지 않고 1 이어야 한다
+    expect(cut.mask[53 * bw + 50]).toBe(1);
+    // 아래쪽 손가락 살색(x=50, y=65)은 지워져야 한다
+    expect(cut.mask[65 * bw + 50]).toBe(0);
+  });
+
+  it('cutoutFromMask 는 조준점(seed)이 가리키는 물건 덩어리만 고르고 사람 마스크를 뺀다', () => {
+    const w = 60;
+    const h = 60;
+    const obj = new Uint8Array(w * h);
+    const person = new Uint8Array(w * h);
+    // 왼쪽 엉뚱한 큰 조각(x=4..20, y=10..50)
+    for (let y = 10; y <= 50; y++) for (let x = 4; x <= 20; x++) obj[y * w + x] = 1;
+    // 오른쪽 내가 조준한 지우개(x=34..52, y=18..42) + 아래 사람 손(y=40..48)
+    for (let y = 18; y <= 48; y++) for (let x = 34; x <= 52; x++) obj[y * w + x] = 1;
+    for (let y = 41; y <= 48; y++) for (let x = 34; x <= 52; x++) person[y * w + x] = 1;
+
+    const cut = cutoutFromMask(obj, w, h, {
+      personMask: person,
+      seed: { x: 43 / w, y: 28 / h },
+      smooth: false,
+    });
+    expect(cut).not.toBeNull();
+    expect(cut?.box).toEqual({ x0: 34, y0: 18, x1: 52, y1: 40 });
   });
 });

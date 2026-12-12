@@ -11,6 +11,12 @@ import type { Wheel, WheelItem } from '../core/wheel';
 export interface ScanPreview {
   /** 0~1 정규화 상자. 못 찾았으면 null */
   readonly box: { readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number } | null;
+  /** 실시간으로 오려진 물건 마스크 (손·얼굴이 빠졌는지 바로 눈으로 확인) */
+  readonly mask?: { readonly data: Uint8Array; readonly width: number; readonly height: number } | null;
+  /** 직육면체 물건으로 인식되었는지 */
+  readonly isBox?: boolean;
+  /** 사용자가 클릭해 고정한 조준점 (0~1) */
+  readonly aim?: { readonly x: number; readonly y: number } | null;
 }
 
 export interface HudView {
@@ -300,13 +306,71 @@ function drawCountdown(ctx: CanvasRenderingContext2D, seconds: number, w: number
 
   ctx.fillStyle = '#dff6ff';
   ctx.shadowBlur = 0;
-  ctx.font = `${Math.round(Math.min(w, h) * 0.026)}px ui-monospace, monospace`;
-  ctx.fillText('물건을 틀 안에 들고 잠깐 멈추세요', w / 2, y0 + bh + 22);
+  ctx.font = `${Math.round(Math.min(w, h) * 0.024)}px ui-monospace, monospace`;
+  ctx.fillText('물건을 틀 안에 들고 멈추세요 · 물건을 클릭하면 그 지점을 조준해요', w / 2, y0 + bh + 22);
   ctx.restore();
 }
 
+let maskCanvas: HTMLCanvasElement | null = null;
+
 function drawScanPreview(ctx: CanvasRenderingContext2D, preview: ScanPreview, w: number, h: number): void {
   ctx.save();
+
+  // 1) 실시간 물건 실루엣 윤곽선 + 반투명 하이라이트 표시
+  if (preview.mask && preview.mask.width > 0 && preview.mask.height > 0) {
+    const { data, width: mw, height: mh } = preview.mask;
+    if (!maskCanvas && typeof document !== 'undefined') {
+      maskCanvas = document.createElement('canvas');
+    }
+    if (maskCanvas) {
+      maskCanvas.width = mw;
+      maskCanvas.height = mh;
+      const mctx = maskCanvas.getContext('2d');
+      if (mctx) {
+        const img = mctx.createImageData(mw, mh);
+        for (let y = 0; y < mh; y++) {
+          for (let x = 0; x < mw; x++) {
+            const idx = y * mw + x;
+            if (data[idx] !== 1) continue;
+            const edge =
+              x === 0 ||
+              x === mw - 1 ||
+              y === 0 ||
+              y === mh - 1 ||
+              data[idx - 1] !== 1 ||
+              data[idx + 1] !== 1 ||
+              data[idx - mw] !== 1 ||
+              data[idx + mw] !== 1;
+            const p = idx * 4;
+            img.data[p] = 123;
+            img.data[p + 1] = 255;
+            img.data[p + 2] = 184;
+            img.data[p + 3] = edge ? 235 : 46;
+          }
+        }
+        mctx.putImageData(img, 0, 0);
+        ctx.drawImage(maskCanvas, 0, 0, w, h);
+      }
+    }
+  }
+
+  // 2) 사용자가 직접 클릭한 조준점 십자선 표시
+  if (preview.aim) {
+    const ax = preview.aim.x * w;
+    const ay = preview.aim.y * h;
+    ctx.strokeStyle = GOLD;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = GOLD;
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.arc(ax, ay, 10, 0, Math.PI * 2);
+    ctx.moveTo(ax - 16, ay);
+    ctx.lineTo(ax + 16, ay);
+    ctx.moveTo(ax, ay - 16);
+    ctx.lineTo(ax, ay + 16);
+    ctx.stroke();
+  }
+
   ctx.font = `700 ${Math.round(Math.min(w, h) * 0.024)}px ui-monospace, monospace`;
   ctx.textAlign = 'center';
   if (preview.box) {
@@ -323,12 +387,12 @@ function drawScanPreview(ctx: CanvasRenderingContext2D, preview: ScanPreview, w:
     ctx.fillStyle = '#7bffb8';
     ctx.shadowBlur = 0;
     ctx.textBaseline = 'bottom';
-    const labelX = Math.min(w - 54, Math.max(54, x + bw / 2));
-    ctx.fillText('물건 인식됨', labelX, Math.max(22, y - 6));
+    const labelX = Math.min(w - 72, Math.max(72, x + bw / 2));
+    ctx.fillText(preview.isBox ? '직육면체 인식됨' : '물건 인식됨', labelX, Math.max(22, y - 6));
   } else {
     ctx.fillStyle = '#ff9c7a';
     ctx.textBaseline = 'top';
-    ctx.fillText('물건 찾는 중… (안 잡히면 배경 다시 찍기)', w / 2, h * 0.14);
+    ctx.fillText('물건 찾는 중… (물건을 클릭해 조준하거나 가운데 들어 주세요)', w / 2, h * 0.14);
   }
   ctx.restore();
 }

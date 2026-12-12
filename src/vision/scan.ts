@@ -1,6 +1,7 @@
 /**
- * 웹캠 사진 한 장을 "오려 낸 그림 + 실제 깊이가 살아 있는 3D 덩어리" 로 바꾼다.
- * - AI 깊이 맵(DepthMap)이 있으면 실제 앞뒤 기울기·굴곡을 반영한 깊이 3D(buildDepthMesh)를 만든다.
+ * 웹캠 사진 한 장을 "깔끔하게 오려 낸 물건 + 반듯한 직육면체/입체 3D 덩어리" 로 바꾼다.
+ * - AI 물건 세그멘터(ObjectSegmenter)가 있으면 배경 사진 빼기 없이도 사람·손을 빼고 물건만 오려 낸다.
+ * - 지우개·상자·스마트폰 같은 네모 물건은 구겨짐 없는 진짜 6면 직육면체(buildBoxMesh)로 복원한다.
  * - 카드용 투명 사진(texture)과 3D·블렌더용 테두리 번짐 없는 불투명 사진(meshTexture)을 따로 만든다.
  * 밖에서 쓰는 것: scanObject, addSideView, setScanShape 세 개.
  */
@@ -13,11 +14,19 @@ import {
   type HandLandmark,
   type Profile,
 } from '../core/silhouette';
-import { buildDepthMesh } from '../core/depthMesh';
-import { inflateCutout, isSymmetricCutout, revolve } from '../core/mesh';
-import type { Mesh } from '../core/mesh';
+import { buildDepthMesh, estimateDepthTilt } from '../core/depthMesh';
+import {
+  buildBoxMesh,
+  detectOrientedBox,
+  inflateCutout,
+  isSymmetricCutout,
+  revolve,
+  type Mesh,
+  type OrientedBox,
+} from '../core/mesh';
+import type { ObjectSegmenter } from './segmenter';
 
-export type ScanShape = 'depth' | 'inflate' | 'revolve';
+export type ScanShape = 'box' | 'depth' | 'inflate' | 'revolve';
 
 export interface ScanOptions {
   readonly hands?: readonly (readonly HandLandmark[])[];
@@ -25,10 +34,13 @@ export interface ScanOptions {
   readonly shape?: ScanShape;
   readonly depth?: DepthMap | null;
   readonly backgroundDepth?: DepthMap | null;
+  readonly segmenter?: ObjectSegmenter | null;
+  readonly aim?: { readonly x: number; readonly y: number } | null;
 }
 
 export interface ScanResult {
   readonly cutout: Cutout;
+  readonly obb: OrientedBox;
   /** 2D 카드에 띄우는 투명 배경 사진 (data URL) */
   readonly texture: string;
   /** 3D 메쉬 표면에 입히는 불투명 경계 채움 사진 (data URL) — 구멍·검은 테두리를 막는다 */
@@ -53,33 +65,47 @@ const SEGMENTS = 64;
 
 /**
  * @param frame 물건을 들고 찍은 사진
- * @param background 물건을 놓기 전에 찍어 둔 사진
+ * @param background 물건을 놓기 전에 찍어 둔 사진 (AI 세그멘터가 있으면 null 이어도 동작)
  */
 export function scanObject(
   frame: ImageData,
-  background: ImageData,
+  background: ImageData | null,
   options: ScanOptions = {},
 ): ScanResult | null {
   const depthMap = options.depth ?? null;
-  const cutout = extractObject(frame, background, {
-    rows: 96,
-    hands: options.hands,
-    face: options.face,
-    depth: depthMap,
-    backgroundDepth: options.backgroundDepth,
-  });
+  const cutout =
+    options.segmenter?.segmentObject(frame, {
+      hands: options.hands,
+      face: options.face,
+      depth: depthMap,
+      background,
+      aim: options.aim,
+      rows: 96,
+    }) ??
+    (background
+      ? extractObject(frame, background, {
+          rows: 96,
+          hands: options.hands,
+          face: options.face,
+          depth: depthMap,
+          backgroundDepth: options.backgroundDepth,
+        })
+      : null);
   if (!cutout) return null;
 
+  const obb = detectOrientedBox(cutout);
   const { squareness } = isSymmetricCutout(cutout);
-  const shape: ScanShape = options.shape ?? (depthMap ? 'depth' : 'inflate');
+  const shape: ScanShape =
+    options.shape ?? (obb.isBox ? 'box' : depthMap ? 'depth' : 'inflate');
   const { cardUrl, meshUrl } = renderTextures(frame, cutout);
 
   return {
     cutout,
+    obb,
     texture: cardUrl,
     meshTexture: meshUrl,
     texturePng: decodeDataUrl(meshUrl),
-    mesh: buildMesh(cutout, shape, depthMap, null, squareness),
+    mesh: buildMesh(cutout, obb, shape, depthMap, null, squareness),
     shape,
     squareness,
     depthMap,
@@ -93,43 +119,79 @@ export function scanObject(
 export function addSideView(
   scan: ScanResult,
   frame: ImageData,
-  background: ImageData,
+  background: ImageData | null,
   options: ScanOptions = {},
 ): ScanResult | null {
-  const side = extractObject(frame, background, {
-    rows: 96,
-    hands: options.hands,
-    face: options.face,
-    depth: options.depth,
-    backgroundDepth: options.backgroundDepth,
-  });
+  const side =
+    options.segmenter?.segmentObject(frame, {
+      hands: options.hands,
+      face: options.face,
+      depth: options.depth,
+      background,
+      aim: options.aim,
+      rows: 96,
+    }) ??
+    (background
+      ? extractObject(frame, background, {
+          rows: 96,
+          hands: options.hands,
+          face: options.face,
+          depth: options.depth,
+          backgroundDepth: options.backgroundDepth,
+        })
+      : null);
   if (!side) return null;
+
+  // 직육면체 모드일 때는 옆모습 폭으로 직육면체 두께 비율을 실제 물건과 똑같이 맞춘다!
+  if (scan.shape === 'box') {
+    const frontW = Math.max(1, scan.cutout.box.x1 - scan.cutout.box.x0 + 1);
+    const sideW = Math.max(1, side.box.x1 - side.box.x0 + 1);
+    const ratio = Math.min(1.4, Math.max(0.15, sideW / frontW));
+    const tilt = estimateDepthTilt(scan.cutout, scan.depthMap);
+    return {
+      ...scan,
+      sideProfile: side.profile,
+      mesh: buildBoxMesh(scan.cutout, {
+        obb: scan.obb,
+        thicknessRatio: ratio,
+        tiltX: tilt.tiltX,
+        tiltY: tilt.tiltY,
+      }),
+      hasSide: true,
+    };
+  }
+
   return {
     ...scan,
     shape: 'revolve',
     sideProfile: side.profile,
-    mesh: buildMesh(scan.cutout, 'revolve', scan.depthMap, side.profile, scan.squareness),
+    mesh: buildMesh(scan.cutout, scan.obb, 'revolve', scan.depthMap, side.profile, scan.squareness),
     hasSide: true,
   };
 }
 
-/** 이미 스캔한 물건의 3D 방식(깊이 3D ↔ 실루엣 입체 ↔ 원통 회전체)을 바꾼다. */
+/** 이미 스캔한 물건의 3D 방식(직육면체 ↔ 깊이 3D ↔ 실루엣 입체 ↔ 원통 회전체)을 바꾼다. */
 export function setScanShape(scan: ScanResult, shape: ScanShape): ScanResult {
   if (scan.shape === shape) return scan;
   return {
     ...scan,
     shape,
-    mesh: buildMesh(scan.cutout, shape, scan.depthMap, scan.sideProfile, scan.squareness),
+    mesh: buildMesh(scan.cutout, scan.obb, shape, scan.depthMap, scan.sideProfile, scan.squareness),
   };
 }
 
 function buildMesh(
   cutout: Cutout,
+  obb: OrientedBox,
   shape: ScanShape,
   depthMap: DepthMap | null,
   side: Profile | null,
   squareness: number,
 ): Mesh {
+  if (shape === 'box') {
+    const tilt = estimateDepthTilt(cutout, depthMap);
+    return buildBoxMesh(cutout, { obb, tiltX: tilt.tiltX, tiltY: tilt.tiltY });
+  }
   if (shape === 'depth' && depthMap) {
     return buildDepthMesh(cutout, depthMap);
   }
@@ -142,7 +204,8 @@ function buildMesh(
 /**
  * 1) 2D 카드용 투명 누끼 사진(cardUrl)과
  * 2) 3D·GLB용 불투명 경계 채움 사진(meshUrl) 두 장을 만든다.
- * 마스크 바깥을 가장 가까운 물건 색으로 채워 두면 3D 모서리가 시커멓거나 뚫리지 않는다.
+ * 가장자리 1px 에 묻은 배경·모션 블러 색 대신 한 픽셀 안쪽 깨끗한 물건 본체 색에서 바깥으로 번지게 해
+ * 직육면체 모서리나 옆면에 지저분한 줄무늬가 생기지 않는다.
  */
 function renderTextures(frame: ImageData, cutout: Cutout): { cardUrl: string; meshUrl: string } {
   const { box, width, mask } = cutout;
@@ -174,7 +237,27 @@ function renderTextures(frame: ImageData, cutout: Cutout): { cardUrl: string; me
   ctx.putImageData(card, 0, 0);
   const cardUrl = canvas.toDataURL('image/png');
 
-  const filled = new Uint8Array(inside);
+  // 안쪽 1px 코어 픽셀(상하좌우 모두 물건 안쪽)을 시드로 삼으면 경계 배경색 오염이 싹 사라진다
+  const core = new Uint8Array(w * h);
+  let coreCount = 0;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const idx = y * w + x;
+      if (
+        inside[idx] === 1 &&
+        inside[idx - 1] === 1 &&
+        inside[idx + 1] === 1 &&
+        inside[idx - w] === 1 &&
+        inside[idx + w] === 1
+      ) {
+        core[idx] = 1;
+        coreCount++;
+      }
+    }
+  }
+  const seedMap = coreCount >= 12 ? core : inside;
+
+  const filled = new Uint8Array(seedMap);
   const meshImg = ctx.createImageData(w, h);
   meshImg.data.set(card.data);
   const queue: number[] = [];
@@ -182,13 +265,13 @@ function renderTextures(frame: ImageData, cutout: Cutout): { cardUrl: string; me
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const idx = y * w + x;
-      if (inside[idx] !== 1) continue;
+      if (seedMap[idx] !== 1) continue;
       meshImg.data[idx * 4 + 3] = 255;
       const border =
-        (x > 0 && inside[idx - 1] === 0) ||
-        (x < w - 1 && inside[idx + 1] === 0) ||
-        (y > 0 && inside[idx - w] === 0) ||
-        (y < h - 1 && inside[idx + w] === 0);
+        (x > 0 && seedMap[idx - 1] === 0) ||
+        (x < w - 1 && seedMap[idx + 1] === 0) ||
+        (y > 0 && seedMap[idx - w] === 0) ||
+        (y < h - 1 && seedMap[idx + w] === 0);
       if (border) queue.push(idx);
     }
   }

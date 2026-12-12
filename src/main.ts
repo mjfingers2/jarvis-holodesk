@@ -28,7 +28,7 @@ import { measureMotion, sampleHand, type HandSample, type Motion } from './core/
 import { pickSharpestFrame, readLight, type Light } from './core/imagestats';
 import { extractObject, type DepthMap } from './core/silhouette';
 import { createSmoother, smoothFace, smoothHands } from './core/smooth';
-import { bakeParts, stackPlan, type Part } from './core/mesh';
+import { bakeParts, detectOrientedBox, stackPlan, type Part } from './core/mesh';
 import { toGLB } from './core/glb';
 import { makeProduct } from './core/product';
 import { grabFrame, startCamera, stopCamera, type Camera } from './vision/camera';
@@ -36,6 +36,7 @@ import { createHandReader, type HandReader } from './vision/hands';
 import { addSideView, scanObject, setScanShape, type ScanResult, type ScanShape } from './vision/scan';
 import { createDepthReader, type DepthReader } from './vision/depth';
 import { createFaceReader, type FaceReader } from './vision/face';
+import { createObjectSegmenter, type ObjectSegmenter } from './vision/segmenter';
 import { grabScreen } from './vision/screen';
 import { createMicMeter, type MicMeter } from './vision/mic';
 import { loadWeather, type Weather } from './weather';
@@ -102,6 +103,7 @@ let camera: Camera | null = null;
 let hands: HandReader | null = null;
 let faces: FaceReader | null = null;
 let depthReader: DepthReader | null = null;
+let objectSegmenter: ObjectSegmenter | null = null;
 let bgDepth: DepthMap | null = null;
 let face: FaceBox | null = null;
 let latestHands: HandPoint[][] = [];
@@ -155,6 +157,7 @@ let countdownTimer: number | null = null;
 let previewCheckedAt = 0;
 let previewBg: ImageData | null = null;
 let scanPreview: ScanPreview | null = null;
+let scanAim: { x: number; y: number } | null = null;
 let frameId = 0;
 let toastTimer = 0;
 let lastFrameAt = 0;
@@ -251,6 +254,9 @@ async function openHolodesk(openingLine?: string): Promise<void> {
   void createFaceReader().then((reader) => {
     faces = reader;
   });
+  void createObjectSegmenter().then((seg) => {
+    objectSegmenter = seg;
+  });
   void createDepthReader().then(async (reader) => {
     depthReader = reader;
     if (!reader) return;
@@ -308,6 +314,7 @@ function closeHolodesk(): void {
   hands?.close();
   faces?.close();
   depthReader?.close();
+  objectSegmenter?.close();
   mic?.close();
   mic = null;
   stage?.dispose();
@@ -317,6 +324,8 @@ function closeHolodesk(): void {
   camera = null;
   hands = null;
   depthReader = null;
+  objectSegmenter = null;
+  scanAim = null;
   bgDepth = null;
   stage = null;
   statusLabel.textContent = 'HOLODESK · OFFLINE';
@@ -405,25 +414,38 @@ function loop(now: number): void {
   stage?.apply(transform);
   stage?.setView(view);
 
-  if (countdown !== null && background && now - previewCheckedAt > 260) {
+  if (countdown !== null && now - previewCheckedAt > 200) {
     previewCheckedAt = now;
-    if (!previewBg || previewBg.width !== Math.max(1, Math.round(camera.width * 0.25))) {
-      previewBg = downscaleFrame(background, camera, 0.25);
+    const scale = 0.28;
+    if (background && (!previewBg || previewBg.width !== Math.max(1, Math.round(camera.width * scale)))) {
+      previewBg = downscaleFrame(background, camera, scale);
     }
-    const probe = grabFrame(camera, 0.25);
-    if (previewBg && probe.width === previewBg.width && probe.height === previewBg.height) {
-      const cut = extractObject(probe, previewBg, { rows: 16, hands: smooth, face });
-      scanPreview = cut
-        ? {
-            box: {
-              x0: cut.box.x0 / cut.width,
-              y0: cut.box.y0 / cut.height,
-              x1: (cut.box.x1 + 1) / cut.width,
-              y1: (cut.box.y1 + 1) / cut.height,
-            },
-          }
-        : { box: null };
-    }
+    const probe = grabFrame(camera, scale);
+    const cut =
+      objectSegmenter?.segmentObject(probe, {
+        hands: smooth,
+        face,
+        background: previewBg,
+        aim: scanAim,
+        rows: 16,
+      }) ??
+      (previewBg && probe.width === previewBg.width && probe.height === previewBg.height
+        ? extractObject(probe, previewBg, { rows: 16, hands: smooth, face })
+        : null);
+
+    scanPreview = cut
+      ? {
+          box: {
+            x0: cut.box.x0 / cut.width,
+            y0: cut.box.y0 / cut.height,
+            x1: (cut.box.x1 + 1) / cut.width,
+            y1: (cut.box.y1 + 1) / cut.height,
+          },
+          mask: { data: cut.mask, width: cut.width, height: cut.height },
+          isBox: detectOrientedBox(cut).isBox,
+          aim: scanAim,
+        }
+      : { box: null, aim: scanAim };
   } else if (countdown === null) {
     scanPreview = null;
   }
@@ -622,11 +644,18 @@ function finishPinch(): void {
 }
 
 function onPointer(event: Event): void {
-  if (hands) return; // 손 추적이 되면 마우스는 안 쓴다
   const e = event as PointerEvent;
   const rect = overlay.getBoundingClientRect();
   const nx = (e.clientX - rect.left) / rect.width;
   const ny = (e.clientY - rect.top) / rect.height;
+
+  // 스캔 카운트다운 중에는 손 추적 유무와 상관없이 물건을 클릭해 조준점을 고정할 수 있다
+  if (countdown !== null && e.type === 'pointerdown' && e.button === 0) {
+    scanAim = { x: clamp01(nx), y: clamp01(ny) };
+    previewCheckedAt = 0;
+  }
+
+  if (hands) return; // 손 추적이 되면 마우스는 안 쓴다
 
   // 오른클릭 또는 Shift+드래그는 방 공간 위치 이동
   if (e.buttons === 2 || (e.buttons === 1 && e.shiftKey)) {
@@ -1028,20 +1057,24 @@ async function captureSharpScan(): Promise<void> {
 
 function doScan(bestFrame?: ImageData, frameDepth: DepthMap | null = null): void {
   if (!camera) return;
-  if (!background) {
+  if (!background && !objectSegmenter) {
     captureBackground();
     showToast('배경을 먼저 찍었어요. 물건을 들고 다시 “스캔해”.');
     return;
   }
 
+  const aim = scanAim;
+  scanAim = null;
   const result = scanObject(bestFrame ?? grabFrame(camera), background, {
     hands: latestHands,
     face,
     depth: frameDepth,
     backgroundDepth: bgDepth,
+    segmenter: objectSegmenter,
+    aim,
   });
   if (!result) {
-    showToast('물건을 못 찾았어요. 배경과 색이 다른 물건을 화면 가운데에 들어 보세요.');
+    showToast('물건을 못 찾았어요. 물건을 화면 가운데에 들거나 클릭해 조준해 보세요.');
     return;
   }
 
@@ -1067,11 +1100,13 @@ function doScan(bestFrame?: ImageData, frameDepth: DepthMap | null = null): void
   showScan(scan);
   renderCards();
   const msg =
-    result.shape === 'depth'
-      ? `스캔 완료됐습니다. 앞뒤 깊이감까지 살려서 공간에 띄워 두었죠.`
-      : result.shape === 'inflate'
-        ? `스캔 완료됐습니다. 형태 그대로 입체로 띄워 두었습니다.`
-        : `스캔 완료됐습니다. 원하시면 측면도 한 번 더 찍어 두께를 맞추실 수 있습니다.`;
+    result.shape === 'box'
+      ? `스캔 완료됐습니다. 반듯한 직육면체 형태로 공간에 띄워 두었죠.`
+      : result.shape === 'depth'
+        ? `스캔 완료됐습니다. 앞뒤 깊이감까지 살려서 공간에 띄워 두었죠.`
+        : result.shape === 'inflate'
+          ? `스캔 완료됐습니다. 형태 그대로 입체로 띄워 두었습니다.`
+          : `스캔 완료됐습니다. 원하시면 측면도 한 번 더 찍어 두께를 맞추실 수 있습니다.`;
   speak(msg);
 }
 
@@ -1096,13 +1131,14 @@ function showScan(scan: Scan): void {
 /** 같은 물건을 옆에서 한 번 더 찍어 앞뒤 두께를 살린다. */
 function doSideScan(): void {
   const scan = scans[scans.length - 1];
-  if (!camera || !background || !scan) {
+  if (!camera || (!background && !objectSegmenter) || !scan) {
     showToast('먼저 앞에서 한 번 스캔해 주세요.');
     return;
   }
   const better = addSideView(scan.result, grabFrame(camera), background, {
     hands: latestHands,
     face,
+    segmenter: objectSegmenter,
   });
   if (!better) {
     showToast('옆모습을 못 찾았어요.');
@@ -1154,15 +1190,16 @@ function renderCards(): void {
       toggleBtn.type = 'button';
       toggleBtn.className = 'card-btn';
       const shapeOrder: ScanShape[] = scan.result.depthMap
-        ? ['depth', 'inflate', 'revolve']
-        : ['inflate', 'revolve'];
+        ? ['box', 'depth', 'inflate', 'revolve']
+        : ['box', 'inflate', 'revolve'];
       const shapeName: Record<ScanShape, string> = {
+        box: '직육면체',
         depth: '깊이',
         inflate: '입체',
         revolve: '원통',
       };
       toggleBtn.textContent = shapeName[scan.result.shape];
-      toggleBtn.title = '3D 모양 바꾸기 (깊이 3D ↔ 실루엣 입체 ↔ 원통)';
+      toggleBtn.title = '3D 모양 바꾸기 (직육면체 ↔ 깊이 3D ↔ 실루엣 입체 ↔ 원통)';
       toggleBtn.addEventListener('click', (event) => {
         event.stopPropagation();
         const at = shapeOrder.indexOf(scan.result.shape);

@@ -80,4 +80,38 @@ describe('buildDepthMesh', () => {
     const bad = buildDepthMesh(cut, { data: new Float32Array(4), width: 2, height: 2 });
     expect(bad.positions.length).toBe(0);
   });
+
+  it('정면으로 든 지우개 표면에 글씨·무늬로 작은 깊이 노이즈가 있어도 고깃덩어리처럼 구겨지지 않는다', () => {
+    const w = 48;
+    const h = 36;
+    const bgData = new Uint8ClampedArray(w * h * 4);
+    const frData = new Uint8ClampedArray(w * h * 4);
+    const depthData = new Float32Array(w * h).fill(0.2);
+    for (let i = 0; i < w * h; i++) {
+      bgData[i * 4 + 3] = 255;
+      frData[i * 4 + 3] = 255;
+    }
+    for (let y = 6; y <= 29; y++) {
+      for (let x = 8; x <= 39; x++) {
+        const p = (y * w + x) * 4;
+        frData[p] = 200;
+        frData[p + 1] = 45;
+        frData[p + 2] = 45;
+        // 글자 줄무늬처럼 픽셀마다 ±0.035 출렁이는 깊이 노이즈
+        depthData[y * w + x] = 0.72 + ((x + y) % 2 === 0 ? 0.035 : -0.035);
+      }
+    }
+    const cut = extractObject(
+      { data: frData, width: w, height: h },
+      { data: bgData, width: w, height: h },
+      { rows: 24 },
+    );
+    expect(cut).not.toBeNull();
+    if (!cut) return;
+
+    const mesh = buildDepthMesh(cut, { data: depthData, width: w, height: h }, { cols: 24, rows: 18 });
+    const bounds = meshBounds(mesh);
+    // 예전에는 0.07 차이를 0.62 로 뻥튀기해 ±0.35 넘게 구겨졌으나, 이제는 매끈한 두께 안에 머문다
+    expect(bounds.max[2] - bounds.min[2]).toBeLessThan(0.32);
+  });
 });

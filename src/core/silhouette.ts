@@ -94,8 +94,8 @@ const HAND_BONES: readonly (readonly [number, number])[] = [
 /** 손가락 끝 점 번호 */
 const FINGERTIPS = [4, 8, 12, 16, 20];
 
-/** 살색인지 보는 규칙 (YCbCr 기반 — 노란색·주황색 물건은 살색으로 오해하지 않게 막는다) */
-function isSkin(r: number, g: number, b: number): boolean {
+/** 살색인지 보는 규칙 (YCbCr 기반 — 노란색·주황색·빨간색 물건은 살색으로 오해하지 않게 막는다) */
+export function isSkin(r: number, g: number, b: number): boolean {
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   if (r <= 60 || g <= 30 || max - min <= 12 || r <= g || r <= b) return false;
@@ -227,7 +227,7 @@ export function extractObject(
       : null;
 
   if (face) {
-    suppressFaceArea(changed, width, height, face, hands);
+    suppressFaceArea(changed, frame.data, width, height, face, hands, depth, handDepth);
   }
 
   if (smooth) {
@@ -236,7 +236,8 @@ export function extractObject(
 
   const blob = pickBestBlob(changed, width, height, hands, face);
   if (blob === null) return null;
-  const mask = fillHoles(blob, width, height, handMask);
+  const filled = fillHoles(blob, width, height, handMask);
+  const mask = smooth ? smoothContour(filled, width, height, handMask) : filled;
 
   let pixels = 0;
   let x0 = width;
@@ -267,6 +268,81 @@ export function extractObject(
 }
 
 /**
+ * AI 세그멘터(매직 터치 등)가 뽑아 준 물건 마스크에서 사람·손(personMask)을 빼고
+ * 깔끔한 단일 물건 Cutout 으로 다듬어 돌려준다.
+ */
+export function cutoutFromMask(
+  objectMask: Uint8Array,
+  width: number,
+  height: number,
+  options: {
+    readonly personMask?: Uint8Array | null;
+    readonly hands?: readonly (readonly HandLandmark[])[];
+    readonly face?: FaceRegion | null;
+    readonly seed?: { readonly x: number; readonly y: number } | null;
+    readonly smooth?: boolean;
+    readonly rows?: number;
+    readonly minArea?: number;
+    readonly maxArea?: number;
+  } = {},
+): Cutout | null {
+  if (objectMask.length !== width * height || width <= 0 || height <= 0) return null;
+  const rows = options.rows ?? 96;
+  const minArea = options.minArea ?? 0.0018;
+  const maxArea = options.maxArea ?? 0.62;
+  const smooth = options.smooth ?? true;
+  const hands = options.hands?.filter((h) => h.length >= 21) ?? [];
+  const person =
+    options.personMask && options.personMask.length === objectMask.length
+      ? options.personMask
+      : null;
+
+  const work = new Uint8Array(objectMask.length);
+  for (let i = 0; i < work.length; i++) {
+    if (objectMask[i] !== 1) continue;
+    if (person && person[i] === 1) continue;
+    work[i] = 1;
+  }
+
+  despeckle(work, width, height);
+  const blob = options.seed
+    ? pickSeedBlob(work, width, height, options.seed.x, options.seed.y) ??
+      pickBestBlob(work, width, height, hands, options.face ?? null)
+    : pickBestBlob(work, width, height, hands, options.face ?? null);
+  if (blob === null) return null;
+  const filled = fillHoles(blob, width, height, person);
+  const mask = smooth ? smoothContour(filled, width, height, person) : filled;
+
+  let pixels = 0;
+  let x0 = width;
+  let y0 = height;
+  let x1 = -1;
+  let y1 = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (mask[y * width + x] !== 1) continue;
+      pixels++;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+  }
+  const total = width * height;
+  if (pixels < total * minArea || pixels > total * maxArea) return null;
+
+  const box: Box = { x0, y0, x1, y1 };
+  return {
+    mask,
+    width,
+    height,
+    box,
+    pixels,
+    profile: toProfile(mask, width, box, rows, rows >= 24),
+  };
+}
+
+/**
  * 손 뼈대·손바닥·손목 아래 팔뚝 위를 지우고, 손 뼈대에서 뽑은 실제 손 색깔과
  * 가까운 이웃 살색(손가락 살집)까지만 제한된 거리로 지운다.
  * 지워진 손 마스크(handMask)를 돌려줘서 fillHoles 가 손 자리를 구멍으로 다시 채우지 않게 막는다.
@@ -279,6 +355,7 @@ function removeTrackedHands(
   hands: readonly (readonly HandLandmark[])[],
 ): Uint8Array {
   const handMask = new Uint8Array(changed.length);
+  const candidateMask = new Uint8Array(changed.length);
   const queue: { idx: number; dist: number; maxDist: number; sr: number; sg: number; sb: number }[] = [];
 
   for (const hand of hands) {
@@ -289,14 +366,14 @@ function removeTrackedHands(
     const radius = Math.max(3, Math.round(palmPx * 0.2));
     const maxExpand = Math.max(4, Math.round(palmPx * 0.22));
 
-    // 손바닥 중심 뼈대 근처에서 실제 손 색 평균을 구한다
+    // 손바닥 중심 뼈대 근처 후보 픽셀들을 모은다
     const seedIndices: number[] = [];
     for (const [a, b] of HAND_BONES) {
       const pa = hand[a];
       const pb = hand[b];
       if (!pa || !pb) continue;
       stampSegment(
-        handMask,
+        candidateMask,
         width,
         height,
         pa.x * width,
@@ -310,13 +387,13 @@ function removeTrackedHands(
 
     const cx = ((wrist.x + mid.x) / 2) * width;
     const cy = ((wrist.y + mid.y) / 2) * height;
-    stampDisc(handMask, width, height, cx, cy, Math.max(4, Math.round(palmPx * 0.28)), seedIndices);
+    stampDisc(candidateMask, width, height, cx, cy, Math.max(4, Math.round(palmPx * 0.28)), seedIndices);
 
-    // 손목 아래 팔뚝 연장선(손바닥 길이만큼 아래로)도 지운다
+    // 손목 아래 팔뚝 연장선(손바닥 길이만큼 아래로) 후보도 모은다
     const fx = wrist.x * width + (wrist.x - mid.x) * width * 0.9;
     const fy = wrist.y * height + (wrist.y - mid.y) * height * 0.9;
     stampSegment(
-      handMask,
+      candidateMask,
       width,
       height,
       wrist.x * width,
@@ -349,7 +426,18 @@ function removeTrackedHands(
     const avgG = hasSkinSample ? sg / sCount : 0;
     const avgB = hasSkinSample ? sb / sCount : 0;
 
+    // 뼈대 위치라도 빨간 지우개·노란 연필 같은 물건 색은 보호하고, 실제 손 살색·손 그림자만 지운다!
     for (const idx of seedIndices) {
+      const p = idx * 4;
+      const r = data[p] ?? 0;
+      const g = data[p + 1] ?? 0;
+      const b = data[p + 2] ?? 0;
+      const skin = isSkin(r, g, b);
+      const nearHandSkin =
+        hasSkinSample && Math.abs(r - avgR) + Math.abs(g - avgG) + Math.abs(b - avgB) <= 95;
+      const darkRim = Math.max(r, g, b) <= 65 && Math.max(r, g, b) - Math.min(r, g, b) <= 18;
+      if (!skin && !nearHandSkin && !darkRim) continue;
+      handMask[idx] = 1;
       changed[idx] = 0;
       queue.push({ idx, dist: 0, maxDist: maxExpand, sr: avgR, sg: avgG, sb: avgB });
     }
@@ -444,25 +532,88 @@ function stampDisc(
 }
 
 /**
- * 얼굴 영역(머리)은 물건이 아니므로 뺀다. 단, 손가락 끝 바로 근처는 물건일 수 있어 보호한다.
+ * 얼굴 영역(살색 피부·어두운 머리카락)은 빼되, 얼굴 앞에 들고 있는 큰 물건(지우개·상자 등)의
+ * 윗부분을 칼로 잘라버리지 않도록 손 근처 물건 색깔이나 앞쪽 깊이와 이어진 영역은 보호한다.
  */
 function suppressFaceArea(
   changed: Uint8Array,
+  data: Uint8ClampedArray,
   width: number,
   height: number,
   face: FaceRegion,
   hands: readonly (readonly HandLandmark[])[],
+  depth: DepthMap | null,
+  handDepth: number | null,
 ): void {
   const fx0 = Math.max(0, Math.floor((face.x - face.width * 0.65) * width));
   const fx1 = Math.min(width - 1, Math.ceil((face.x + face.width * 0.65) * width));
   const fy0 = Math.max(0, Math.floor((face.y - face.height * 0.85) * height));
   const fy1 = Math.min(height - 1, Math.ceil((face.y + face.height * 0.75) * height));
 
+  // 손가락 끝 근처에서 들고 있는 물건의 대표 색을 뽑는다 (살색·무채색 어두운 그림자 제외)
+  let objR = 0;
+  let objG = 0;
+  let objB = 0;
+  let objN = 0;
+  if (hands.length > 0) {
+    for (let y = 0; y < height; y += 2) {
+      for (let x = 0; x < width; x += 2) {
+        const idx = y * width + x;
+        if (changed[idx] !== 1) continue;
+        if (!nearAnyFingertip(x / width, y / height, hands, 0.16)) continue;
+        const p = idx * 4;
+        const r = data[p] ?? 0;
+        const g = data[p + 1] ?? 0;
+        const b = data[p + 2] ?? 0;
+        if (isSkin(r, g, b)) continue;
+        if (Math.max(r, g, b) < 60 && Math.max(r, g, b) - Math.min(r, g, b) < 18) continue;
+        objR += r;
+        objG += g;
+        objB += b;
+        objN++;
+      }
+    }
+  }
+  const hasObjColor = objN >= 6;
+  if (hasObjColor) {
+    objR /= objN;
+    objG /= objN;
+    objB /= objN;
+  }
+
+  // 얼굴 중심 깊이 (얼굴보다 훨씬 앞에 내민 물건은 보호)
+  const faceCx = Math.max(0, Math.min(width - 1, Math.round(face.x * (width - 1))));
+  const faceCy = Math.max(0, Math.min(height - 1, Math.round(face.y * (height - 1))));
+  const faceDepth = depth ? (depth.data[faceCy * width + faceCx] ?? 0) : null;
+
   for (let y = fy0; y <= fy1; y++) {
     for (let x = fx0; x <= fx1; x++) {
-      if (changed[y * width + x] === 0) continue;
-      if (nearAnyFingertip(x / width, y / height, hands, 0.15)) continue;
-      changed[y * width + x] = 0;
+      const idx = y * width + x;
+      if (changed[idx] === 0) continue;
+      const p = idx * 4;
+      const r = data[p] ?? 0;
+      const g = data[p + 1] ?? 0;
+      const b = data[p + 2] ?? 0;
+      const skin = isSkin(r, g, b);
+      if (!skin && nearAnyFingertip(x / width, y / height, hands, 0.15)) continue;
+
+      // 1) 손에 쥔 물건과 같은 색 계열이고 살색이 아니면 큰 물건의 윗부분이므로 지킨다
+      if (
+        !skin &&
+        hasObjColor &&
+        Math.abs(r - objR) + Math.abs(g - objG) + Math.abs(b - objB) <= 95
+      ) {
+        continue;
+      }
+
+      // 2) 깊이 맵에서 손 깊이와 같거나 얼굴보다 확실히 앞에 튀어나온 비피부 물건이면 지킨다
+      if (!skin && depth) {
+        const d = depth.data[idx] ?? 0;
+        if (handDepth !== null && d >= handDepth - 0.05) continue;
+        if (faceDepth !== null && d >= faceDepth + 0.12) continue;
+      }
+
+      changed[idx] = 0;
     }
   }
 }
@@ -611,6 +762,114 @@ function pickBestBlob(
   const mask = new Uint8Array(changed.length);
   for (let i = 0; i < mask.length; i++) if (label[i] === bestLabel) mask[i] = 1;
   return mask;
+}
+
+/**
+ * 조준점 (nx, ny) 또는 그 반경 몇 픽셀 안에서 가장 가까운 물건 덩어리 하나만 정확히 고른다.
+ */
+function pickSeedBlob(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  nx: number,
+  ny: number,
+): Uint8Array | null {
+  const sx = Math.max(0, Math.min(width - 1, Math.round(nx * (width - 1))));
+  const sy = Math.max(0, Math.min(height - 1, Math.round(ny * (height - 1))));
+  const maxR = Math.max(6, Math.round(Math.min(width, height) * 0.05));
+
+  let start = -1;
+  let bestD2 = Infinity;
+  for (let dy = -maxR; dy <= maxR; dy++) {
+    const y = sy + dy;
+    if (y < 0 || y >= height) continue;
+    for (let dx = -maxR; dx <= maxR; dx++) {
+      const x = sx + dx;
+      if (x < 0 || x >= width) continue;
+      const idx = y * width + x;
+      if (mask[idx] !== 1) continue;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        start = idx;
+      }
+    }
+  }
+  if (start < 0) return null;
+
+  const out = new Uint8Array(mask.length);
+  const stack = [start];
+  out[start] = 1;
+  while (stack.length > 0) {
+    const i = stack.pop() as number;
+    const x = i % width;
+    const y = (i - x) / width;
+    if (x > 0 && mask[i - 1] === 1 && out[i - 1] === 0) {
+      out[i - 1] = 1;
+      stack.push(i - 1);
+    }
+    if (x < width - 1 && mask[i + 1] === 1 && out[i + 1] === 0) {
+      out[i + 1] = 1;
+      stack.push(i + 1);
+    }
+    if (y > 0 && mask[i - width] === 1 && out[i - width] === 0) {
+      out[i - width] = 1;
+      stack.push(i - width);
+    }
+    if (y < height - 1 && mask[i + width] === 1 && out[i + width] === 0) {
+      out[i + width] = 1;
+      stack.push(i + width);
+    }
+  }
+  return out;
+}
+
+/**
+ * 톱니바퀴처럼 울퉁불퉁한 테두리를 매끈하게 다듬는다.
+ * 단, 연필처럼 가로·세로 폭이 얇은 물건이나 직사각형 꼭짓점이 뭉개지지 않게 가벼운 다수결 필터를 쓴다.
+ */
+function smoothContour(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  blocked: Uint8Array | null = null,
+): Uint8Array {
+  if (width < 12 || height < 12) return mask;
+  let current = mask;
+  for (let pass = 0; pass < 2; pass++) {
+    const next = current.slice();
+    for (let y = 2; y < height - 2; y++) {
+      for (let x = 2; x < width - 2; x++) {
+        const idx = y * width + x;
+        if (blocked && blocked[idx] === 1) {
+          next[idx] = 0;
+          continue;
+        }
+        // 연필처럼 폭이 얇은 중심선(좌우 또는 상하 중 한쪽 폭이 5px 이하)은 절대 깎지 않는다
+        if (current[idx] === 1) {
+          const thinH = current[idx - 3] === 0 && current[idx + 3] === 0;
+          const thinV =
+            (y >= 3 ? current[idx - width * 3] === 0 : true) &&
+            (y < height - 3 ? current[idx + width * 3] === 0 : true);
+          if (thinH || thinV) continue;
+        }
+
+        // 반경 2 원형 이웃(21칸) 다수결로 삐죽한 톱니를 깎고 작은 파임을 메운다
+        let sum = 0;
+        for (let dy = -2; dy <= 2; dy++) {
+          const row = (y + dy) * width;
+          for (let dx = -2; dx <= 2; dx++) {
+            if (Math.abs(dx) === 2 && Math.abs(dy) === 2) continue;
+            if (current[row + x + dx] === 1) sum++;
+          }
+        }
+        if (current[idx] === 1 && sum <= 8) next[idx] = 0;
+        else if (current[idx] === 0 && sum >= 13) next[idx] = 1;
+      }
+    }
+    current = next;
+  }
+  return current;
 }
 
 /**

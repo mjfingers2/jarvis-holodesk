@@ -1,19 +1,113 @@
 /**
- * 오려 낸 물건(Cutout)과 AI 가 잰 픽셀별 깊이(DepthMap)를 합쳐
- * 앞뒤 기울기와 오목·볼록 굴곡이 실제로 살아 있는 3D 덩어리를 만든다.
- * 밖에서 쓰는 것: buildDepthMesh 하나.
+ * 오려 낸 물건(Cutout)과 AI 가 잰 깊이(DepthMap)를 합쳐
+ * 글씨·무늬 노이즈로 표면이 구겨지는 현상 없이 매끈하고 입체감 있는 3D 덩어리를 만든다.
+ * 밖에서 쓰는 것: buildDepthMesh, estimateDepthTilt 두 개.
  */
 
-import type { Mesh } from './mesh';
+import { computeEuclideanDistance2D, type Mesh } from './mesh';
 import type { Cutout, DepthMap } from './silhouette';
 
 export interface DepthMeshOptions {
-  /** 앞뒤 깊이 변화(기울기·굴곡)를 얼마나 세게 줄지 */
+  /** 앞뒤 깊이 변화(기울기·완만한 굴곡)를 얼마나 줄지 */
   readonly depthAmplitude?: number;
   /** 최소 두께 (가장 얇은 물건도 종잇장이 되지 않게) */
   readonly baseThickness?: number;
   readonly cols?: number;
   readonly rows?: number;
+}
+
+/**
+ * 물건 내부 깊이 값들에 최소제곱 평면을 맞춰 전체적인 앞뒤 3D 기울기(tiltX, tiltY)만 깨끗하게 뽑는다.
+ * 직육면체(buildBoxMesh)에 적용하면 글씨 때문에 면이 구겨지지 않고 평평한 직육면체 기울기만 살아난다.
+ */
+export function estimateDepthTilt(
+  cutout: Cutout,
+  depth: DepthMap | null,
+  maxTilt = 0.45,
+): { readonly tiltX: number; readonly tiltY: number } {
+  if (!depth || depth.width !== cutout.width || depth.height !== cutout.height || cutout.pixels < 16) {
+    return { tiltX: 0, tiltY: 0 };
+  }
+  const { box, mask, width } = cutout;
+  const bw = Math.max(1, box.x1 - box.x0 + 1);
+  const bh = Math.max(1, box.y1 - box.y0 + 1);
+  const aspect = bh / bw;
+  const step = Math.max(1, Math.floor(Math.min(bw, bh) / 36));
+
+  let n = 0;
+  let sumX = 0;
+  let sumY = 0;
+  let sumD = 0;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const ds: number[] = [];
+
+  for (let ly = 0; ly < bh; ly += step) {
+    const gy = box.y0 + ly;
+    for (let lx = 0; lx < bw; lx += step) {
+      const gx = box.x0 + lx;
+      const idx = gy * width + gx;
+      if (mask[idx] !== 1) continue;
+      // 가장자리 2px 은 배경 깊이가 섞일 수 있으므로 안쪽 픽셀을 우선 쓴다
+      if (
+        lx > 2 &&
+        lx < bw - 3 &&
+        ly > 2 &&
+        ly < bh - 3 &&
+        (mask[idx - 2] !== 1 || mask[idx + 2] !== 1 || mask[idx - width * 2] !== 1 || mask[idx + width * 2] !== 1)
+      ) {
+        continue;
+      }
+      const x = lx / bw - 0.5;
+      const y = (0.5 - ly / bh) * aspect;
+      const d = depth.data[idx] ?? 0;
+      xs.push(x);
+      ys.push(y);
+      ds.push(d);
+      sumX += x;
+      sumY += y;
+      sumD += d;
+      n++;
+    }
+  }
+
+  if (n < 12) return { tiltX: 0, tiltY: 0 };
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+  const meanD = sumD / n;
+
+  let sxx = 0;
+  let syy = 0;
+  let sxy = 0;
+  let sxd = 0;
+  let syd = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = xs[i]! - meanX;
+    const dy = ys[i]! - meanY;
+    const dd = ds[i]! - meanD;
+    sxx += dx * dx;
+    syy += dy * dy;
+    sxy += dx * dy;
+    sxd += dx * dd;
+    syd += dy * dd;
+  }
+
+  const det = sxx * syy - sxy * sxy;
+  if (Math.abs(det) < 1e-6) return { tiltX: 0, tiltY: 0 };
+
+  const sorted = ds.slice().sort((a, b) => a - b);
+  const rawSpan = (sorted[Math.floor(n * 0.95)] ?? 0) - (sorted[Math.floor(n * 0.05)] ?? 0);
+  // 실제 깊이 차이가 아주 작으면(정면으로 반듯하게 든 지우개) 억지로 기울이지 않는다
+  if (rawSpan < 0.12) return { tiltX: 0, tiltY: 0 };
+
+  const scale = 0.55 / Math.max(0.38, rawSpan);
+  const ax = ((syy * sxd - sxy * syd) / det) * scale;
+  const ay = ((sxx * syd - sxy * sxd) / det) * scale;
+
+  return {
+    tiltX: clampRange(ax, -maxTilt, maxTilt),
+    tiltY: clampRange(ay, -maxTilt, maxTilt),
+  };
 }
 
 export function buildDepthMesh(
@@ -69,13 +163,12 @@ export function buildDepthMesh(
   }
   if (!anyInside) return emptyMesh();
 
-  // 2. 각 꼭짓점의 경계 거리(dist) + 물건에 닿는 꼭짓점 표시(touchesIn)
+  // 2. 유클리드 경계 거리(dist) + 활성 꼭짓점(active)
   const vxCount = gridCols + 1;
   const vyCount = gridRows + 1;
   const totalVerts = vxCount * vyCount;
-  const dist = new Float32Array(totalVerts).fill(-1);
   const active = new Uint8Array(totalVerts);
-  const queue: number[] = [];
+  const insideVert = new Uint8Array(totalVerts);
 
   for (let gy = 0; gy < vyCount; gy++) {
     for (let gx = 0; gx < vxCount; gx++) {
@@ -96,56 +189,21 @@ export function buildDepthMesh(
       }
       const vi = gy * vxCount + gx;
       if (touchesIn) active[vi] = 1;
-      if (!touchesIn || touchesOut) {
-        dist[vi] = 0;
-        if (touchesIn) queue.push(vi);
-      }
+      if (touchesIn && !touchesOut) insideVert[vi] = 1;
     }
   }
 
-  for (let head = 0; head < queue.length; head++) {
-    const vi = queue[head] as number;
-    const gx = vi % vxCount;
-    const gy = (vi - gx) / vxCount;
-    const nextDist = (dist[vi] ?? 0) + 1;
-    const neighbors = [
-      gx > 0 ? vi - 1 : -1,
-      gx < gridCols ? vi + 1 : -1,
-      gy > 0 ? vi - vxCount : -1,
-      gy < gridRows ? vi + vxCount : -1,
-    ];
-    for (const ni of neighbors) {
-      if (ni < 0 || (dist[ni] ?? -1) >= 0) continue;
-      dist[ni] = nextDist;
-      queue.push(ni);
-    }
-  }
+  const stepX = 1 / gridCols;
+  const stepY = aspect / gridRows;
+  const dist = computeEuclideanDistance2D(insideVert, vxCount, vyCount, stepX, stepY);
 
-  // 거리 스무딩 (경계 dist===0 은 유지)
-  for (let pass = 0; pass < 2; pass++) {
-    const prev = dist.slice();
-    for (let gy = 1; gy < gridRows; gy++) {
-      for (let gx = 1; gx < gridCols; gx++) {
-        const vi = gy * vxCount + gx;
-        if ((prev[vi] ?? 0) <= 0) continue;
-        dist[vi] =
-          ((prev[vi] ?? 0) * 4 +
-            (prev[vi - 1] ?? 0) +
-            (prev[vi + 1] ?? 0) +
-            (prev[vi - vxCount] ?? 0) +
-            (prev[vi + vxCount] ?? 0)) /
-          8;
-      }
-    }
-  }
-
-  let maxDist = 1;
+  let maxDist = 1e-4;
   for (let i = 0; i < totalVerts; i++) {
     const d = dist[i] ?? 0;
     if (d > maxDist) maxDist = d;
   }
 
-  // 3. 물건 마스크 안쪽 픽셀에서만 실제 깊이(depth)를 읽어 경계 배경 깊이가 섞이지 않게 한다
+  // 3. 물건 내부 픽셀에서만 실제 깊이(depth)를 읽는다
   const vertDepth = new Float32Array(totalVerts);
   const hasDepth = new Uint8Array(totalVerts);
   const sampleRadX = Math.max(1, Math.ceil(bw / gridCols));
@@ -180,7 +238,7 @@ export function buildDepthMesh(
   }
 
   // 깊이 값이 빈 경계 꼭짓점은 이웃 활성 점에서 채운다
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 3; pass++) {
     for (let gy = 0; gy < vyCount; gy++) {
       for (let gx = 0; gx < vxCount; gx++) {
         const vi = gy * vxCount + gx;
@@ -205,8 +263,8 @@ export function buildDepthMesh(
     }
   }
 
-  // 물건 내부 점들끼리만 부드럽게 스무딩해 지글거림을 없앤다
-  for (let pass = 0; pass < 2; pass++) {
+  // 글씨·무늬 인쇄 자국이 표면을 구기지 못하도록 12회 강하게 저역통과 평탄화(스무딩)한다!
+  for (let pass = 0; pass < 12; pass++) {
     const prev = vertDepth.slice();
     for (let gy = 0; gy < vyCount; gy++) {
       for (let gx = 0; gx < vxCount; gx++) {
@@ -214,14 +272,24 @@ export function buildDepthMesh(
         if (hasDepth[vi] !== 1) continue;
         let sum = (prev[vi] ?? 0) * 2;
         let weight = 2;
-        for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+        for (const [dx, dy] of [
+          [-1, 0],
+          [1, 0],
+          [0, -1],
+          [0, 1],
+          [-1, -1],
+          [1, -1],
+          [-1, 1],
+          [1, 1],
+        ] as const) {
           const nx = gx + dx;
           const ny = gy + dy;
           if (nx < 0 || nx >= vxCount || ny < 0 || ny >= vyCount) continue;
           const ni = ny * vxCount + nx;
           if (hasDepth[ni] === 1) {
-            sum += prev[ni] ?? 0;
-            weight++;
+            const w = dx !== 0 && dy !== 0 ? 0.7 : 1;
+            sum += (prev[ni] ?? 0) * w;
+            weight += w;
           }
         }
         vertDepth[vi] = sum / weight;
@@ -229,22 +297,23 @@ export function buildDepthMesh(
     }
   }
 
-  // 4. 물건 내부 깊이 분포(5% ~ 95% 백분위)로 3D 기울기와 요철 범위를 정한다
+  // 4. 최소 0.36 이상의 유효 깊이 범위(effectiveSpan)로 정규화해 작은 명암 노이즈가 20배 뻥튀기되는 걸 막는다!
   const activeDepths: number[] = [];
   for (let i = 0; i < totalVerts; i++) {
     if (hasDepth[i] === 1) activeDepths.push(vertDepth[i] ?? 0);
   }
   if (activeDepths.length === 0) return emptyMesh();
   activeDepths.sort((a, b) => a - b);
-  const zLow = activeDepths[Math.floor(activeDepths.length * 0.04)] ?? 0;
-  const zHigh = activeDepths[Math.min(activeDepths.length - 1, Math.floor(activeDepths.length * 0.96))] ?? 1;
-  const zSpan = Math.max(0.025, zHigh - zLow);
+  const zLow = activeDepths[Math.floor(activeDepths.length * 0.05)] ?? 0;
+  const zHigh = activeDepths[Math.min(activeDepths.length - 1, Math.floor(activeDepths.length * 0.95))] ?? 1;
+  const zMid = (zLow + zHigh) * 0.5;
+  const rawSpan = Math.max(0, zHigh - zLow);
+  const effectiveSpan = Math.max(0.36, rawSpan);
 
-  const depthAmplitude = options.depthAmplitude ?? 0.62;
-  const baseThickness = options.baseThickness ?? 0.14;
-  const bevel = Math.max(1.5, Math.min(maxDist, Math.min(gridCols, gridRows) * 0.25));
-  const bodyRatio = clamp01((maxDist / Math.max(1, gridCols)) * 2.2);
-  const halfThick = Math.max(0.03, (baseThickness * 0.4 + bodyRatio * baseThickness) * 0.5);
+  const depthAmplitude = options.depthAmplitude ?? 0.58;
+  const baseThickness = options.baseThickness ?? 0.28;
+  const halfThick = Math.min(baseThickness * 0.5, Math.max(0.035, maxDist * 0.88));
+  const bevel = Math.max(stepX * 1.5, Math.min(maxDist, halfThick * 1.15));
 
   const usedFront = new Int32Array(totalVerts).fill(-1);
   const usedBack = new Int32Array(totalVerts).fill(-1);
@@ -258,21 +327,19 @@ export function buildDepthMesh(
     const gx = vi % vxCount;
     const gy = (vi - gx) / vxCount;
 
-    const norm = hasDepth[vi] === 1 ? clampRange(((vertDepth[vi] ?? 0) - zLow) / zSpan, 0, 1.15) : 0.5;
-    // 실제 AI 깊이(norm): 앞으로 튀어나온 끝은 +z, 뒤로 들어간 끝은 -z
-    const centerZ = (norm - 0.5) * depthAmplitude;
+    const centered = hasDepth[vi] === 1 ? clampRange(((vertDepth[vi] ?? zMid) - zMid) / effectiveSpan, -0.55, 0.55) : 0;
+    const centerZ = centered * depthAmplitude;
     const d = Math.max(0, dist[vi] ?? 0);
     const t = clamp01(d / bevel);
     const dome = Math.sqrt(Math.max(0, 1 - (1 - t) * (1 - t)));
 
-    // 앞면과 뒷면이 경계(dome===0)에서 정확히 centerZ 로 만나 구멍 없이 닫힌다
     const z = front ? centerZ + dome * halfThick : centerZ - dome * halfThick;
 
     const x = gx / gridCols - 0.5;
     const y = (1 - gy / gridRows) * aspect;
     const idx = positions.length / 3;
     positions.push(x, y, z);
-    uvs.push(clampRange(gx / gridCols, 0.005, 0.995), clampRange(gy / gridRows, 0.005, 0.995));
+    uvs.push(clampRange(gx / gridCols, 0.008, 0.992), clampRange(gy / gridRows, 0.008, 0.992));
     table[vi] = idx;
     return idx;
   };

@@ -18,6 +18,16 @@ const MODELS = [
     url: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
     name: '얼굴 모델',
   },
+  {
+    file: resolve(root, 'public/mediapipe/magic_touch.tflite'),
+    url: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite',
+    name: '물건 오려내기 모델',
+  },
+  {
+    file: resolve(root, 'public/mediapipe/selfie_multiclass_256x256.tflite'),
+    url: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite',
+    name: '사람·옷 분리 모델',
+  },
 ];
 
 await mkdir(dirname(wasmTo), { recursive: true });

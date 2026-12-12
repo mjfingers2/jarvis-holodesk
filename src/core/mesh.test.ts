@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { inflateCutout, isSymmetricCutout, meshBounds, revolve, stackMeshes } from './mesh';
+import {
+  buildBoxMesh,
+  detectOrientedBox,
+  inflateCutout,
+  isSymmetricCutout,
+  meshBounds,
+  revolve,
+  stackMeshes,
+} from './mesh';
 import { extractObject, type Cutout, type Frame } from './silhouette';
 import type { Profile } from './silhouette';
 
@@ -161,5 +169,75 @@ describe('inflateCutout & symmetry', () => {
     expect(mesh.positions.length).toBeGreaterThan(0);
     expect(bounds.max[1] - bounds.min[1]).toBeCloseTo(36 / 4, 1);
     expect(bounds.max[2]).toBeLessThan(0.2);
+  });
+
+  it('지우개처럼 반듯하거나 기울어진 직사각형은 직육면체(isBox)로 판정해 평평한 6면 직육면체로 만든다', () => {
+    const w = 80;
+    const h = 80;
+    const bgData = new Uint8ClampedArray(w * h * 4);
+    const frData = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      bgData[i * 4 + 3] = 255;
+      frData[i * 4 + 3] = 255;
+    }
+    // 20도 기울어진 큰 직사각형 지우개 (가로 반폭 22, 세로 반높이 14)
+    const rad = (20 * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const dx = x - 40;
+        const dy = y - 40;
+        const u = dx * c + dy * s;
+        const v = -dx * s + dy * c;
+        if (Math.abs(u) <= 22 && Math.abs(v) <= 14) {
+          const p = (y * w + x) * 4;
+          frData[p] = 210;
+          frData[p + 1] = 50;
+          frData[p + 2] = 55;
+        }
+      }
+    }
+    const eraser = extractObject(
+      { data: frData, width: w, height: h },
+      { data: bgData, width: w, height: h },
+      { rows: 24 },
+    );
+    expect(eraser).not.toBeNull();
+    if (!eraser) return;
+
+    const obb = detectOrientedBox(eraser);
+    expect(obb.isBox).toBe(true);
+
+    const boxMesh = buildBoxMesh(eraser, { obb });
+    const bounds = meshBounds(boxMesh);
+    expect(boxMesh.positions.length).toBeGreaterThan(24);
+    expect(bounds.max[2]).toBeGreaterThan(0.08);
+    expect(bounds.min[2]).toBeCloseTo(-bounds.max[2], 5);
+
+    // 앞면 4개 꼭짓점(0..3)이 모두 완벽하게 같은 평면(+halfZ) 위에 있어 구겨짐이 전혀 없어야 한다
+    const frontZ = boxMesh.positions[2] ?? 0;
+    for (let v = 0; v < 4; v++) {
+      expect(boxMesh.positions[v * 3 + 2]).toBeCloseTo(frontZ, 5);
+      expect(boxMesh.normals[v * 3 + 2]).toBeCloseTo(1, 5);
+    }
+
+    // 반대로 동그란 원판은 직육면체로 오판하지 않는다
+    const discFr = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) discFr[i * 4 + 3] = 255;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (Math.hypot(x - 40, y - 40) <= 22) {
+          discFr[(y * w + x) * 4 + 1] = 210;
+        }
+      }
+    }
+    const disc = extractObject(
+      { data: discFr, width: w, height: h },
+      { data: bgData, width: w, height: h },
+      { rows: 24 },
+    );
+    expect(disc).not.toBeNull();
+    if (disc) expect(detectOrientedBox(disc).isBox).toBe(false);
   });
 });

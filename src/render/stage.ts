@@ -54,7 +54,7 @@ const EMPTY_BOUNDS: Bounds = { min: [0, 0, 0], max: [0, 0, 0] };
 /** 홀로그램이 "생겨나는" 데 걸리는 시간(초) */
 const MATERIALIZE_SECONDS = 0.9;
 /** 빛 번짐 세기 / 번지는 범위 / 이보다 밝은 곳만 번진다 */
-const BLOOM = { strength: 0.62, radius: 0.55, threshold: 0.5 };
+const BLOOM = { strength: 0.36, radius: 0.45, threshold: 0.92 };
 /** 이 fps 밑으로 떨어지면 빛 번짐을 끈다 (느린 기기에서 화면이 끊기지 않게) */
 const BLOOM_MIN_FPS = 26;
 /** fps 를 이만큼 지켜본 뒤에 끌지 말지 정한다 (초) */
@@ -130,11 +130,11 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   pivot.add(content);
   scene.add(pivot);
 
-  const ambient = new THREE.AmbientLight(0xffffff, 0.55);
-  const hemi = new THREE.HemisphereLight(0xf2fbff, 0x264458, 0.95);
-  const key = new THREE.DirectionalLight(0xffffff, 1.85);
+  const ambient = new THREE.AmbientLight(0xffffff, 0.48);
+  const hemi = new THREE.HemisphereLight(0xf2fbff, 0x264458, 0.68);
+  const key = new THREE.DirectionalLight(0xffffff, 1.08);
   key.position.set(2, 3, 4);
-  const rim = new THREE.DirectionalLight(0x5fe3ff, 1.15);
+  const rim = new THREE.DirectionalLight(0x5fe3ff, 0.72);
   rim.position.set(-3, 1, -2);
   scene.add(ambient, hemi, key, rim);
 
@@ -355,9 +355,10 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       const old = view.mesh.material as THREE.Material;
       old.dispose();
       view.mesh.material = makeMaterial(options.mode, color, planes, view.photo);
-      view.edges.visible = options.mode === 'blueprint' || options.mode === 'xray';
+      view.edges.visible = options.mode === 'blueprint' || options.mode === 'xray' || options.mode === 'solid';
       (view.edges.material as THREE.LineBasicMaterial).clippingPlanes = planes;
-      (view.edges.material as THREE.LineBasicMaterial).opacity = options.mode === 'xray' ? 0.45 : 0.9;
+      (view.edges.material as THREE.LineBasicMaterial).opacity =
+        options.mode === 'solid' ? 0.26 : options.mode === 'xray' ? 0.45 : 0.9;
     }
   }
 
