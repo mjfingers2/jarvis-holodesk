@@ -31,6 +31,7 @@ import { aimWheel, noWheel, openWheel, pickWheel, type Wheel } from './core/whee
 import { measure, type Size } from './core/measure';
 import { measureBody, MATERIALS, type Body } from './core/volume';
 import { measureMotion, sampleHand, type HandSample, type Motion } from './core/telemetry';
+import { hearClap, hushClaps, noClaps, type ClapState } from './core/clap';
 import { pickSharpestFrame, readLight, type Light } from './core/imagestats';
 import { extractObject, type DepthMap } from './core/silhouette';
 import { createSmoother, smoothFace, smoothHands } from './core/smooth';
@@ -120,6 +121,9 @@ let awake = false;
 let stageBound = false;
 /** 뒤에 깔아 둔 방(웹캠). 대기 모드와 홀로데스크가 같은 화면 하나를 나눠 쓴다. */
 let roomCam: Camera | null = null;
+/** 박수 소리를 세는 중인 상태 */
+let clapState: ClapState = noClaps();
+let clapTimer = 0;
 let camera: Camera | null = null;
 let hands: HandReader | null = null;
 let faces: FaceReader | null = null;
@@ -223,12 +227,11 @@ function chirp(): void {
 // 맥 앱: 어디서든 "자비스" 하면 창이 앞으로 나오고 화면이 쓸려 바뀐다.
 onDesktopVoice(
   (said) => {
-    playSweep();
     if (!awake) {
+      playSweep();
       void runBoot();
     } else {
-      if (hud.hidden) flashIdentity();
-      speak(wakeLine(moodNow(), Math.random()));
+      answerCall();
     }
     const rest = said.replace(/자비스|쟈비스|자비쓰|jarvis/gi, '').trim();
     if (rest.length > 1) window.setTimeout(() => onHeard(rest), 900);
@@ -260,6 +263,7 @@ async function wakeUp(opening: string): Promise<void> {
   bootNote.hidden = true;
   bootLine.textContent = '대기 중 · 듣고 있습니다';
   startEars();
+  startClapEars();
   // 뒤에 방부터 깔아 두고, 그 위로 큰 화면이 걷히게 한다.
   await showRoom();
   playSweep();
@@ -320,17 +324,51 @@ function flashIdentity(): void {
 function startEars(): void {
   if (stopNativeEars) return;
   if (isNativeApp()) {
-    setHeard('듣는 중… “자비스” 하고 불러 보세요.');
+    setHeard('듣는 중… “자비스” 하고 부르거나 박수 두 번.');
     void startNativeListening(onHeard).then((stop) => {
       stopNativeEars = stop;
       if (!stop) setHeard('음성 인식 권한이 없어요. 아래 칸에 적거나 단추를 누르세요.');
     });
   } else if (voice.supported) {
     voice.listen(onHeard);
-    setHeard('듣고 있어요… “자비스” 하고 불러 보세요.');
+    setHeard('듣고 있어요… “자비스” 하고 부르거나 박수 두 번.');
   } else {
-    setHeard('이 브라우저는 음성 인식이 없어요. 아래 칸에 적거나 단추를 누르세요.');
+    setHeard('이 브라우저는 음성 인식이 없어요. 박수 두 번으로 부르거나, 아래 칸에 적으세요.');
   }
+}
+
+/**
+ * 박수 두 번을 듣는다. 말을 못 알아듣는 곳에서도 이걸로 자비스를 부를 수 있다.
+ * 소리 세기는 초당 60번쯤 봐야 짧은 "짝" 을 놓치지 않는다.
+ */
+function startClapEars(): void {
+  if (clapTimer !== 0) return;
+  void createMicMeter().then((meter) => {
+    mic = meter;
+    if (!meter || clapTimer !== 0) return;
+    clapTimer = window.setInterval(() => {
+      const now = performance.now();
+      // 자비스가 말하는 동안에는 제 목소리를 박수로 오해하지 않게 귀를 막는다.
+      if (voice.speaking()) {
+        clapState = hushClaps(clapState, now, 400);
+        return;
+      }
+      const read = hearClap(clapState, meter.level(), now);
+      clapState = read.state;
+      if (read.doubled) {
+        setHeard('박수 두 번 — 자비스 호출');
+        lastHeardAt = now;
+        answerCall();
+      }
+    }, 16);
+  });
+}
+
+/** "자비스" 하고 불렀을 때(또는 박수 두 번) 자비스가 보이는 반응. */
+function answerCall(): void {
+  playSweep();
+  if (hud.hidden) flashIdentity();
+  speak(wakeLine(moodNow(), Math.random()));
 }
 
 /** 마이크 상태 한 줄. 대기 화면과 홀로데스크 양쪽에 같이 띄운다. */
@@ -383,9 +421,6 @@ async function openHolodesk(openingLine?: string): Promise<void> {
     showToast('AI 깊이 스캔 준비됐어요 — 이제 실제 앞뒤 깊이까지 재요');
     if (background) bgDepth = await reader.read(background);
   });
-  void createMicMeter().then((meter) => {
-    mic = meter;
-  });
   void loadWeather().then((report) => {
     weather = report;
   });
@@ -425,8 +460,6 @@ function closeHolodesk(): void {
   faces?.close();
   depthReader?.close();
   objectSegmenter?.close();
-  mic?.close();
-  mic = null;
   stage?.dispose();
   // 귀도 방 화면도 그대로 둔다. 작업대만 닫고 자비스는 계속 대기한다.
   camera = null;
@@ -940,6 +973,10 @@ el('screenRead').addEventListener('click', () => {
 window.addEventListener('pagehide', () => {
   if (roomCam) stopCamera(room);
   roomCam = null;
+  window.clearInterval(clapTimer);
+  clapTimer = 0;
+  mic?.close();
+  mic = null;
 });
 
 // 한참 조용하면 자비스가 먼저 한마디 한다.
@@ -965,12 +1002,11 @@ function run(intent: Intent): void {
     case 'none':
       return;
     case 'wake':
-      playSweep();
       if (!awake) {
+        playSweep();
         void runBoot();
       } else {
-        if (hud.hidden) flashIdentity();
-        speak(wakeLine(moodNow(), Math.random()));
+        answerCall();
       }
       return;
     case 'open':

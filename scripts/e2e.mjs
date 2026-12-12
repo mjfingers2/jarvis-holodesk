@@ -1,5 +1,5 @@
-// 진짜 브라우저에서 처음부터 끝까지 한 번 돌려 본다 (가짜 웹캠 사용).
-// 깨우기 → 스캔 2번 → 합치기 → .glb 내려받기 까지 되는지 확인한다.
+// 진짜 브라우저에서 처음부터 끝까지 한 번 돌려 본다 (가짜 웹캠·마이크 사용).
+// 깨우기 → 스캔 2번 → 합치기 → .glb 내려받기 → 박수로 부르기 까지 확인한다.
 // 사용법: npm run dev 를 켜 둔 상태에서  node scripts/e2e.mjs [주소]
 let chromium;
 try {
@@ -123,6 +123,72 @@ check('끄면 대기 모드로 돌아온다', await page.locator('#standbySay').
 check('꺼도 자비스는 깨어 있다', await page.locator('#bootStart').isHidden());
 
 await browser.close();
+
+// ───────── 박수 두 번으로 부르기 ─────────
+// 가짜 마이크에 "짝—짝" 이 든 소리 파일을 물려 준다 (헤드리스라 진짜로 칠 수가 없다).
+await (async () => {
+  const wav = join(await mkdtemp(join(tmpdir(), 'jarvis-clap-')), 'claps.wav');
+  const { writeFile } = await import('node:fs/promises');
+  await writeFile(wav, makeClapWav());
+
+  const clapBrowser = await chromium.launch({
+    args: [
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
+      `--use-file-for-fake-audio-capture=${wav}`,
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+    ],
+  });
+  const clapPage = await (
+    await clapBrowser.newContext({ permissions: ['camera', 'microphone'] })
+  ).newPage();
+  clapPage.setDefaultTimeout(60000);
+  await clapPage.goto(url, { waitUntil: 'load' });
+  await clapPage.click('#bootStart');
+  await clapPage.waitForSelector('#standby:not([hidden])');
+  // 안내 글귀에도 "박수" 가 들어 있으니, 실제로 불렸을 때만 적히는 말로 확인한다.
+  let line = '';
+  for (let i = 0; i < 60 && !line.includes('자비스 호출'); i++) {
+    await clapPage.waitForTimeout(500);
+    line = (await clapPage.locator('#standbyHeard').textContent()) ?? '';
+  }
+  check('박수 두 번이면 자비스가 불린다', line.includes('자비스 호출'), line.trim());
+  await clapBrowser.close();
+})();
+
+/** 조용 → 짝 → 0.3초 → 짝 → 조용. 48kHz 16비트 한 채널 WAV 한 덩이. */
+function makeClapWav() {
+  const rate = 48000;
+  const total = Math.round(rate * 2.9);
+  const pcm = Buffer.alloc(total * 2);
+  const burst = (atMs) => {
+    const start = Math.round((rate * atMs) / 1000);
+    const length = Math.round(rate * 0.028);
+    for (let i = 0; i < length; i++) {
+      const fade = (1 - i / length) ** 3;
+      const value = Math.round((Math.random() * 2 - 1) * 0.85 * fade * 32767);
+      pcm.writeInt16LE(value, (start + i) * 2);
+    }
+  };
+  burst(1200);
+  burst(1500);
+
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0);
+  head.writeUInt32LE(36 + pcm.length, 4);
+  head.write('WAVEfmt ', 8);
+  head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate * 2, 28);
+  head.writeUInt16LE(2, 32);
+  head.writeUInt16LE(16, 34);
+  head.write('data', 36);
+  head.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([head, pcm]);
+}
 
 if (errors.length > 0) {
   console.log(`\n콘솔 에러 ${errors.length}개:`);

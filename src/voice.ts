@@ -13,6 +13,8 @@ export interface Voice {
   listen(onText: (said: string) => void): void;
   stop(): void;
   say(text: string): void;
+  /** 지금 자비스가 말하는 중인가 (제 목소리를 박수로 오해하지 않으려고 본다) */
+  speaking(): boolean;
   /** 사용자 클릭 직후 오디오를 깨우고 자주 쓰는 대사를 미리 받아 둔다 */
   warmup?(lines?: readonly string[]): void;
 }
@@ -203,6 +205,11 @@ export function createVoice(): Voice {
       recognition?.stop();
       recognition = null;
       stopCurrentSpeech();
+    },
+
+    speaking() {
+      if (activeSource !== null) return true;
+      return 'speechSynthesis' in window && window.speechSynthesis.speaking;
     },
 
     say(text) {
