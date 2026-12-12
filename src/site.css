@@ -145,3 +145,10 @@ footer {
   text-align: center;
 }
 footer p { width: 100%; margin: 10px 0 0; font-size: 13px; color: #4f7287; }
+
+/* 내려받기 칸: 플랫폼 하나에 카드 하나, 단추는 카드 바닥에 줄을 맞춘다 */
+.downloads article { display: flex; flex-direction: column; gap: 10px; }
+.downloads .sub { margin: 0; }
+.downloads .primary, .downloads .secondary { margin-top: auto; text-align: center; }
+.tiny { margin: 0; font-size: 12.5px; line-height: 1.6; color: #6f8ea3; }
+.tiny b { color: var(--gold); font-weight: 600; }

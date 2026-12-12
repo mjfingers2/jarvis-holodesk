@@ -31,7 +31,7 @@
       </p>
       <div class="cta">
         <a class="primary" href="/app/">지금 바로 써보기</a>
-        <a class="secondary" href="/download/jarvis-holodesk.zip" download>내려받기 (.zip)</a>
+        <a class="secondary" href="#download">앱으로 내려받기</a>
       </div>
       <p class="note">
         설치할 것 없음 · 로그인 없음 · <b>사진과 목소리는 서버로 보내지 않고 내 브라우저 안에서만</b> 처리합니다.
@@ -93,25 +93,62 @@
         </div>
       </section>
 
-      <section class="band">
-        <h2>맥 앱</h2>
+      <section class="band" id="download">
+        <h2>내려받기</h2>
         <p class="sub">
-          앱으로 깔면 <b>메뉴 막대에 상주</b>하면서 늘 듣고 있다가, 어디서든 <b>“자비스”</b> 하면
-          화면이 쓸려 바뀌면서 홀로데스크가 올라옵니다. <b>“계산기 켜줘”</b>, <b>“민수한테 전화해줘”</b> 같은
-          맥 조작도 앱에서만 됩니다. 듣기는 맥 자체 음성 인식(기기 안에서 처리)을 씁니다.
+          브라우저에서 그냥 써도 되고, 앱으로 깔면 <b>창 하나로 띄워 두고</b> 쓸 수 있어요.
+          맥 앱은 여기에 더해 <b>메뉴 막대에 상주</b>하면서 늘 듣고 있다가, 어디서든 <b>“자비스”</b> 하고 부르면 올라옵니다.
         </p>
-        <pre><code>git clone &lt;저장소&gt; &amp;&amp; cd jarvis-holodesk
-npm install
-npm run app:dist     # release/ 에 .dmg 생성</code></pre>
+        <div class="grid downloads">
+          <article>
+            <h3>맥</h3>
+            <p class="sub">애플 실리콘(M 시리즈) · macOS 12 이상</p>
+            <a class="primary" href="https://github.com/mjfingers2/jarvis-holodesk/releases/latest/download/JARVIS-Holodesk-mac-arm64.dmg">맥 앱 (.dmg)</a>
+            <p class="tiny">
+              처음 열 때 “확인되지 않은 개발자” 가 뜨면 앱을 <b>오른쪽 클릭 → 열기</b> 하세요.
+              “자비스” 로 부르려면 <b>시스템 설정 → 개인정보 보호 → 마이크·음성 인식</b>을 켜 주세요.
+            </p>
+          </article>
+          <article>
+            <h3>윈도우</h3>
+            <p class="sub">64비트(x64) · 윈도우 10 이상</p>
+            <a class="primary" href="https://github.com/mjfingers2/jarvis-holodesk/releases/latest/download/JARVIS-Holodesk-win-x64.zip">윈도우 앱 (.zip)</a>
+            <p class="tiny">
+              설치 파일이 아니라 <b>압축을 풀고 “JARVIS Holodesk.exe” 를 실행</b>하는 방식이에요.
+              서명을 안 해서 파란 경고창이 뜨면 <b>추가 정보 → 실행</b>.
+              <b>“자비스” 호출과 맥 조작은 맥 앱 전용</b>이라 윈도우에서는 안 됩니다.
+            </p>
+          </article>
+          <article>
+            <h3>휴대폰 · 태블릿</h3>
+            <p class="sub">아이폰·아이패드·안드로이드</p>
+            <a class="primary" href="/app/">홀로데스크 열고 홈 화면에 추가</a>
+            <p class="tiny">
+              스토어에 없습니다. 열어 둔 채 <b>아이폰: 공유 → 홈 화면에 추가</b>,
+              <b>안드로이드: 메뉴 → 앱 설치</b> 하면 앱처럼 깔립니다.
+              카메라를 쓰므로 <b>아이폰은 iOS 16.4 이상</b>이 필요하고, 말로 하는 명령은 안드로이드 크롬에서만 됩니다.
+            </p>
+          </article>
+          <article>
+            <h3>소스</h3>
+            <p class="sub">Node.js 20 이상 · MIT</p>
+            <a class="secondary" href="/download/jarvis-holodesk.zip" download>소스 (.zip)</a>
+            <p class="tiny">직접 고쳐 쓰거나, 인텔 맥·윈도우 ARM 처럼 위에 없는 기기용으로 직접 빌드할 때.</p>
+          </article>
+        </div>
       </section>
 
       <section class="band">
-        <h2>내려받아서 직접 돌리기</h2>
+        <h2>소스로 직접 돌리기</h2>
         <p class="sub">Node.js 20 이상이 필요해요.</p>
         <pre><code>unzip jarvis-holodesk.zip
 cd jarvis-holodesk
 npm install
 npm run dev     # http://localhost:5261</code></pre>
+        <p class="sub">
+          앱으로 만들기: <code>npm run app:dist</code> (맥 .dmg) · <code>npm run app:win</code> (윈도우 .zip) —
+          둘 다 <code>release/</code> 에 생깁니다.
+        </p>
         <p class="sub">
           확인용 명령: <code>npm run typecheck</code> · <code>npm test</code> · <code>npm run build</code>
         </p>
@@ -133,7 +170,7 @@ npm run dev     # http://localhost:5261</code></pre>
 
     <footer>
       <a class="primary" href="/app/">홀로데스크 열기</a>
-      <a class="secondary" href="/download/jarvis-holodesk.zip" download>소스 내려받기</a>
+      <a class="secondary" href="#download">앱으로 내려받기</a>
       <p>MIT 라이선스 · 마음대로 고쳐 쓰세요</p>
     </footer>
   </body>
