@@ -33,7 +33,7 @@ import { toGLB } from './core/glb';
 import { makeProduct } from './core/product';
 import { grabFrame, startCamera, stopCamera, type Camera } from './vision/camera';
 import { createHandReader, type HandReader } from './vision/hands';
-import { addSideView, reconstructReal3D, scanObject, type ScanResult } from './vision/scan';
+import { captureView, reconstructReal3D, scanObject, type ScanResult } from './vision/scan';
 import { createDepthReader, type DepthReader } from './vision/depth';
 import { createFaceReader, type FaceReader } from './vision/face';
 import { createObjectSegmenter, type ObjectSegmenter } from './vision/segmenter';
@@ -1102,17 +1102,27 @@ function doScan(bestFrame?: ImageData, frameDepth: DepthMap | null = null): void
   showToast('AI 가 물건 모양 그대로 3D 로 복원하는 중…');
 
   // 모양을 도형에 끼워맞추지 않고, AI 3D 복원으로 진짜 모양·색 그대로 바꿔 끼운다.
-  void reconstructReal3D(result).then((real) => {
+  startRecon(scan);
+}
+
+/** 지금까지 찍은 사진(앞면 + 더 찍은 면들)을 AI 3D 복원에 보내고, 끝나면 스캔에 바꿔 끼운다. */
+function startRecon(scan: Scan): void {
+  const sent = scan.result;
+  void reconstructReal3D(sent).then((real) => {
     if (!real) {
       showToast('3D 복원 서버에 연결하지 못해 기본 입체로 두었어요.');
       return;
     }
+    // 그 사이 면을 더 찍었다면 이 결과는 낡은 것이라 버린다 (더 새로운 복원이 따로 돈다)
+    if (scan.result.views.length !== sent.views.length) return;
     scan.result = real;
-    if (scans.includes(scan) && currentParts?.[0]?.texture === result.texture && currentParts.length === 1) {
+    if (scans.includes(scan) && currentParts?.[0]?.texture === sent.texture && currentParts.length === 1) {
       showScan(scan);
     }
     renderCards();
-    showToast(`${scan.label} 진짜 3D 모양으로 복원했어요.`);
+    showToast(
+      `${scan.label} 진짜 3D 모양으로 복원했어요.${real.views.length === 0 ? ' 더 정확하게 하려면 물건을 돌려 “옆면”이라고 말하세요.' : ''}`,
+    );
     speak('복원 끝났습니다. 돌려서 보셔도 됩니다.');
   });
 }
@@ -1135,30 +1145,44 @@ function showScan(scan: Scan): void {
   );
 }
 
-/** 같은 물건을 옆에서 한 번 더 찍어 앞뒤 두께를 살린다. */
+/** 안내할 면 이름. 앞면은 처음 스캔이고, 여기서 더 찍는 순서는 뒷면 → 왼쪽면 → 오른쪽면이다. */
+const VIEW_NAMES = ['뒷면', '왼쪽면', '오른쪽면'] as const;
+const VIEW_HINTS = [
+  '물건을 반대로 돌려 뒷면이 카메라를 보게 해 주세요.',
+  '물건의 왼쪽 면이 카메라를 보게 해 주세요.',
+  '물건의 오른쪽 면이 카메라를 보게 해 주세요.',
+] as const;
+
+/** 같은 물건을 다른 방향에서 한 번 더 찍어 AI 가 안 보이는 면을 추측하지 않게 한다. */
 function doSideScan(): void {
   const scan = scans[scans.length - 1];
   if (!camera || (!background && !objectSegmenter) || !scan) {
     showToast('먼저 앞에서 한 번 스캔해 주세요.');
     return;
   }
-  if (scan.result.isAi3D) {
-    showToast('이미 AI 가 모든 면을 복원했어요. 옆면은 따로 안 찍어도 돼요.');
+  const taken = scan.result.views.length;
+  const name = VIEW_NAMES[taken];
+  if (!name) {
+    showToast('앞·뒤·왼쪽·오른쪽 네 면을 이미 다 찍었어요.');
     return;
   }
-  const better = addSideView(scan.result, grabFrame(camera), background, {
+  const view = captureView(grabFrame(camera), background, {
     hands: latestHands,
     face,
     segmenter: objectSegmenter,
   });
-  if (!better) {
-    showToast('옆모습을 못 찾았어요.');
+  if (!view) {
+    showToast(`${name}을 못 찾았어요. ${VIEW_HINTS[taken]}`);
     return;
   }
-  scan.result = better;
-  showScan(scan);
-  renderCards();
-  showToast(`${scan.label} 두께까지 살렸어요.`);
+  scan.result = { ...scan.result, views: [...scan.result.views, view] };
+  const next = VIEW_NAMES[taken + 1];
+  showToast(
+    next
+      ? `${name} 찍었어요. 더 정확히 하려면 “옆면”을 또 말하세요. 다음은 ${next}: ${VIEW_HINTS[taken + 1]}`
+      : `${name} 찍었어요. 네 면을 다 찍었어요.`,
+  );
+  startRecon(scan);
 }
 
 function showParts(parts: readonly Part[], name: string, color: number): void {

@@ -5,7 +5,7 @@
  */
 
 const SF3D_HOST = 'https://stabilityai-stable-fast-3d.hf.space';
-const MAX_BODY_BYTES = 8 * 1024 * 1024;
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const TIMEOUT_MS = 45_000; // SF3D 한 번에 기다릴 시간
 const GLB_MAGIC = 0x46546c67; // "glTF"
 
@@ -91,38 +91,63 @@ const HUNYUAN_INPUT = (fd, textFirst) => [
   8000,
   true,
 ];
+/** 앞·뒤·왼쪽·오른쪽 사진을 슬롯에 맞춰 넣는다 (없는 면은 null). fds[0]=앞면 */
+const HUNYUAN_MV_INPUT = (fds) => [
+  null,
+  null,
+  fds[0] ?? null,
+  fds[1] ?? null,
+  fds[2] ?? null,
+  fds[3] ?? null,
+  5,
+  5.0,
+  1234,
+  256,
+  true,
+  8000,
+  true,
+];
 const ENGINES = [
+  {
+    name: 'hunyuan3d-2mv',
+    host: 'https://tencent-hunyuan3d-2mv.hf.space',
+    timeoutMs: 120_000,
+    multiViewOnly: true,
+    steps: (fds) => [{ fn: 8, data: HUNYUAN_MV_INPUT(fds), pick: 1 }],
+  },
   {
     name: 'hunyuan3d-2',
     host: 'https://tencent-hunyuan3d-2.hf.space',
     timeoutMs: 100_000,
-    steps: (fd) => [{ fn: 8, data: HUNYUAN_INPUT(fd, true), pick: 1 }],
+    steps: ([fd]) => [{ fn: 8, data: HUNYUAN_INPUT(fd, true), pick: 1 }],
   },
   {
     name: 'hunyuan3d-2.1',
     host: 'https://tencent-hunyuan3d-2-1.hf.space',
     timeoutMs: 100_000,
-    steps: (fd) => [{ fn: 5, data: HUNYUAN_INPUT(fd, false), pick: 1 }],
+    steps: ([fd]) => [{ fn: 5, data: HUNYUAN_INPUT(fd, false), pick: 1 }],
   },
   {
     name: 'stable-fast-3d',
     host: SF3D_HOST,
     timeoutMs: TIMEOUT_MS,
-    steps: (fd) => [
+    steps: ([fd]) => [
       { fn: 4, data: [fd, 0.85] },
       { fn: 5, data: ['Run', fd, null, 0.85, 'None', -1, 1024], pick: 4 },
     ],
   },
 ];
 
-async function runEngine(engine, pngBuffer) {
+async function runEngine(engine, pngs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), engine.timeoutMs);
   const { host } = engine;
   try {
     const sessionHash = `jv${Date.now().toString(36)}${Math.random().toString(36).slice(2, 9)}`;
     const form = new FormData();
-    form.append('files', new Blob([pngBuffer], { type: 'image/png' }), 'object.png');
+    pngs.forEach((png, i) => {
+      form.append('files', new Blob([png], { type: 'image/png' }), `view${i}.png`);
+    });
 
     const upRes = await fetch(`${host}/upload?upload_id=${encodeURIComponent(sessionHash)}`, {
       method: 'POST',
@@ -134,23 +159,22 @@ async function runEngine(engine, pngBuffer) {
       throw new Error(`이미지 업로드 실패 (${upRes.status})`);
     }
     const uploaded = await upRes.json();
-    const remotePath = Array.isArray(uploaded) ? uploaded[0] : null;
-    if (typeof remotePath !== 'string' || !remotePath) {
+    if (!Array.isArray(uploaded) || uploaded.length !== pngs.length || uploaded.some((p) => typeof p !== 'string' || !p)) {
       throw new Error('업로드 경로를 받지 못했어요');
     }
 
-    const fileData = {
+    const fileDatas = uploaded.map((remotePath, i) => ({
       path: remotePath,
       url: `${host}/file=${remotePath}`,
-      orig_name: 'object.png',
-      size: pngBuffer.length,
+      orig_name: `view${i}.png`,
+      size: pngs[i].length,
       mime_type: 'image/png',
       meta: { _type: 'gradio.FileData' },
-    };
+    }));
 
     let outData = null;
     let pick = 0;
-    for (const step of engine.steps(fileData)) {
+    for (const step of engine.steps(fileDatas)) {
       outData = await runGradioQueue(host, sessionHash, step.fn, step.data, controller.signal);
       pick = step.pick ?? 0;
     }
@@ -180,18 +204,30 @@ async function runEngine(engine, pngBuffer) {
   }
 }
 
-/** 엔진을 차례로 시도해 처음 성공한 결과를 { glb, engine } 으로 돌려준다. */
-export async function reconstruct3dGlb(pngBuffer) {
+/**
+ * 엔진을 차례로 시도해 처음 성공한 결과를 { glb, engine } 으로 돌려준다.
+ * views 는 [앞, 뒤, 왼쪽, 오른쪽] 순서의 PNG 들 (앞면만 있어도 된다). 여러 장이면 다방향 엔진부터 시도한다.
+ */
+export async function reconstruct3dGlb(views) {
   const errors = [];
   for (const engine of ENGINES) {
+    if (engine.multiViewOnly && views.length < 2) continue;
     try {
-      const glb = await runEngine(engine, pngBuffer);
+      const glb = await runEngine(engine, engine.multiViewOnly ? views : [views[0]]);
       return { glb, engine: engine.name };
     } catch (err) {
       errors.push(`${engine.name}: ${err}`);
     }
   }
   throw new Error(errors.join(' | '));
+}
+
+/** 요청 본문을 PNG 목록으로 푼다. 사진 한 장(image/png) 또는 { views: [base64...] } JSON 둘 다 받는다. */
+function parseViews(body, contentType) {
+  if (!String(contentType ?? '').includes('json')) return [body];
+  const parsed = JSON.parse(body.toString('utf8'));
+  const list = Array.isArray(parsed?.views) ? parsed.views.slice(0, 4) : [];
+  return list.map((b64) => Buffer.from(String(b64), 'base64'));
 }
 
 export default async function handler(req, res) {
@@ -203,15 +239,15 @@ export default async function handler(req, res) {
   }
 
   try {
-    const pngBuffer = await readRequestBody(req);
-    if (!pngBuffer || pngBuffer.length < 64) {
+    const views = parseViews(await readRequestBody(req), req.headers?.['content-type']);
+    if (views.length === 0 || views.some((png) => png.length < 64)) {
       res.statusCode = 400;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.end('이미지 데이터가 비어 있어요');
       return;
     }
 
-    const { glb, engine } = await reconstruct3dGlb(pngBuffer);
+    const { glb, engine } = await reconstruct3dGlb(views);
     res.statusCode = 200;
     res.setHeader('Content-Type', 'model/gltf-binary');
     res.setHeader('Content-Length', String(glb.length));

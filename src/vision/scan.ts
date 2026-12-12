@@ -1,8 +1,8 @@
 /**
  * 웹캠 사진 한 장에서 사람·손은 빼고 물건만 오려 낸 뒤,
- * 도형 끼워맞추기 없이 AI 3D 형상 복원(/api/recon3d, Stable Fast 3D)으로
+ * 도형 끼워맞추기 없이 AI 3D 형상 복원(/api/recon3d, Hunyuan3D / Stable Fast 3D)으로
  * "물건 원래 모양·색깔 360도 그대로" 진짜 3D 메쉬(.glb)를 만든다.
- * 밖에서 쓰는 것: scanObject, reconstructReal3D, addSideView 세 개.
+ * 밖에서 쓰는 것: scanObject, reconstructReal3D, captureView 세 개.
  */
 
 import {
@@ -14,7 +14,7 @@ import {
   type Profile,
 } from '../core/silhouette';
 import { fromGLB } from '../core/glb';
-import { inflateCutout, isSymmetricCutout, revolve, type Mesh } from '../core/mesh';
+import { inflateCutout, isSymmetricCutout, type Mesh } from '../core/mesh';
 import type { ObjectSegmenter } from './segmenter';
 
 export interface ScanOptions {
@@ -37,6 +37,8 @@ export interface ScanResult {
   readonly textureMime: string;
   /** AI 3D 복원 서버에 보낼 512x512 정사각형 투명 배경 물건 PNG */
   readonly reconPng: Uint8Array;
+  /** 같은 물건을 다른 방향에서 더 찍은 사진 (순서: 뒷면, 왼쪽면, 오른쪽면). AI 가 안 보이는 면을 추측하지 않게 해 준다 */
+  readonly views: readonly Uint8Array[];
   /** AI 가 복원한 원본 고품질 .glb (단일 모델 내보내기 시 손실 없이 그대로 내려준다) */
   readonly rawGlb: ArrayBuffer | null;
   readonly isAi3D: boolean;
@@ -46,8 +48,6 @@ export interface ScanResult {
   readonly sideProfile: Profile | null;
   readonly hasSide: boolean;
 }
-
-const SEGMENTS = 64;
 
 function isSoftwareWebGL(): boolean {
   try {
@@ -102,6 +102,7 @@ export function scanObject(
     texturePng: decodeDataUrl(meshUrl),
     textureMime: 'image/png',
     reconPng,
+    views: [],
     rawGlb: null,
     isAi3D: false,
     mesh: inflateCutout(cutout),
@@ -120,12 +121,13 @@ export async function reconstructReal3D(scan: ScanResult): Promise<ScanResult | 
   if (isSoftwareWebGL() || scan.reconPng.byteLength < 64) return null;
 
   try {
-    const body = new Uint8Array(scan.reconPng.byteLength);
-    body.set(scan.reconPng);
+    const multi = scan.views.length > 0;
     const res = await fetch('/api/recon3d', {
       method: 'POST',
-      headers: { 'Content-Type': 'image/png' },
-      body,
+      headers: { 'Content-Type': multi ? 'application/json' : 'image/png' },
+      body: multi
+        ? JSON.stringify({ views: [scan.reconPng, ...scan.views].map(toBase64) })
+        : toBody(scan.reconPng),
     });
     if (!res.ok) return null;
 
@@ -148,14 +150,13 @@ export async function reconstructReal3D(scan: ScanResult): Promise<ScanResult | 
   }
 }
 
-/** 오프라인 등에서 같은 물건을 옆에서 한 번 더 찍어 두께를 맞출 때 쓴다. */
-export function addSideView(
-  scan: ScanResult,
+/** 같은 물건을 다른 방향에서 한 번 더 찍어, AI 3D 복원에 보낼 512x512 투명 배경 사진 한 장을 만든다. */
+export function captureView(
   frame: ImageData,
   background: ImageData | null,
   options: ScanOptions = {},
-): ScanResult | null {
-  const side =
+): Uint8Array | null {
+  const cutout =
     options.segmenter?.segmentObject(frame, {
       hands: options.hands,
       face: options.face,
@@ -173,15 +174,9 @@ export function addSideView(
           backgroundDepth: options.backgroundDepth,
         })
       : null);
-  if (!side) return null;
-
-  return {
-    ...scan,
-    sideProfile: side.profile,
-    mesh: revolve(scan.cutout.profile, SEGMENTS, side.profile, scan.squareness),
-    rawGlb: null,
-    hasSide: true,
-  };
+  if (!cutout) return null;
+  const { reconPng } = renderTextures(frame, cutout);
+  return reconPng.byteLength < 64 ? null : reconPng;
 }
 
 /**
@@ -320,4 +315,18 @@ function decodeDataUrl(dataUrl: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+function toBody(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const body = new Uint8Array(bytes.byteLength);
+  body.set(bytes);
+  return body;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
 }
