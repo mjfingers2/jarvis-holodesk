@@ -54,8 +54,10 @@ export function createVoice(): Voice {
   const clipCache = new Map<string, AudioBuffer>();
   const inflight = new Map<string, Promise<AudioBuffer>>();
 
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    window.speechSynthesis.getVoices();
+  if (typeof window !== 'undefined') {
+    if ('speechSynthesis' in window) window.speechSynthesis.getVoices();
+    // 부팅 화면이 뜨자마자 서버의 Supertonic-TTS-2 성우 모델을 미리 깨워 둔다
+    void fetch('/api/tts?warmup=1').catch(() => undefined);
   }
 
   function ensureContext(): AudioContext | null {
@@ -105,7 +107,7 @@ export function createVoice(): Voice {
 
     const task = (async () => {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 5500);
+      const timeout = window.setTimeout(() => controller.abort(), 25000);
       try {
         const res = await fetch(`/api/tts?text=${encodeURIComponent(text)}`, {
           signal: controller.signal,
