@@ -8,7 +8,7 @@
       "maxDuration": 60
     },
     "api/recon3d.mjs": {
-      "maxDuration": 60
+      "maxDuration": 300
     }
   },
   "headers": [
