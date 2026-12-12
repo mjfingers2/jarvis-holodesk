@@ -78,6 +78,9 @@ const boot = el('boot');
 const bootLine = el('bootLine');
 const bootStart = el<HTMLButtonElement>('bootStart');
 const bootNote = el('bootNote');
+const bootStage = el('bootStage');
+const room = el<HTMLVideoElement>('room');
+const roomTint = el('roomTint');
 const standby = el('standby');
 const standbyLine = el('standbyLine');
 const standbyForm = el<HTMLFormElement>('standbyForm');
@@ -115,6 +118,8 @@ const voice = createVoice();
 let awake = false;
 /** 작업대 화면 리스너를 이미 걸었나 (다시 열 때 겹쳐 붙지 않게) */
 let stageBound = false;
+/** 뒤에 깔아 둔 방(웹캠). 대기 모드와 홀로데스크가 같은 화면 하나를 나눠 쓴다. */
+let roomCam: Camera | null = null;
 let camera: Camera | null = null;
 let hands: HandReader | null = null;
 let faces: FaceReader | null = null;
@@ -219,8 +224,12 @@ function chirp(): void {
 onDesktopVoice(
   (said) => {
     playSweep();
-    if (!awake) void runBoot();
-    else speak(wakeLine(moodNow(), Math.random()));
+    if (!awake) {
+      void runBoot();
+    } else {
+      if (hud.hidden) flashIdentity();
+      speak(wakeLine(moodNow(), Math.random()));
+    }
     const rest = said.replace(/자비스|쟈비스|자비쓰|jarvis/gi, '').trim();
     if (rest.length > 1) window.setTimeout(() => onHeard(rest), 900);
   },
@@ -238,22 +247,73 @@ async function runBoot(): Promise<void> {
     bootLine.textContent = line;
     await wait(420);
   }
-  wakeUp(opening);
+  await wakeUp(opening);
 }
 
 /**
  * 자비스를 깨운다. 홀로데스크는 아직 안 연다 —
  * "홀로데스크 열어" 라고 해야 그때 작업대가 뜬다.
  */
-function wakeUp(opening: string): void {
+async function wakeUp(opening: string): Promise<void> {
   awake = true;
-  playSweep();
   bootStart.hidden = true;
   bootNote.hidden = true;
   bootLine.textContent = '대기 중 · 듣고 있습니다';
-  standby.hidden = false;
   startEars();
+  // 뒤에 방부터 깔아 두고, 그 위로 큰 화면이 걷히게 한다.
+  await showRoom();
+  playSweep();
+  dismissIdentity();
   speak(opening);
+}
+
+/**
+ * 웹캠으로 방을 비춰 모든 화면 뒤에 깐다.
+ * 홀로데스크도 같은 화면 하나를 나눠 쓴다 — 카메라를 두 번 켜지 않는다.
+ */
+async function showRoom(): Promise<void> {
+  if (roomCam) return;
+  room.hidden = false;
+  roomTint.hidden = false;
+  try {
+    roomCam = await startCamera(room);
+  } catch {
+    // 카메라를 못 켜도 자비스는 돈다. 배경 없이 어두운 화면 그대로 쓴다.
+    room.hidden = true;
+    roomTint.hidden = true;
+    return;
+  }
+  video.srcObject = room.srcObject;
+  void video.play().catch(() => undefined);
+  room.classList.add('on');
+}
+
+/** 큰 J.A.R.V.I.S. 화면을 삭 걷어 내고, 떠다니는 UI 만 남긴다. */
+function dismissIdentity(): void {
+  boot.classList.add('clear');
+  standby.hidden = false;
+  void standby.offsetWidth; // 숨겨 둔 것을 다시 띄울 때 전환이 돌게 한 번 읽어 준다
+  standby.classList.remove('hushed');
+  bootStage.classList.remove('in');
+  bootStage.classList.add('away');
+  window.setTimeout(() => {
+    bootStage.hidden = true;
+    bootStage.classList.remove('away');
+  }, 560);
+}
+
+/**
+ * 이름을 부를 때마다: 큰 화면이 한 번 떠올랐다가 다시 삭 걷힌다.
+ * 걷히고 나면 방을 배경으로 UI 만 떠 있다.
+ */
+function flashIdentity(): void {
+  if (!bootStage.hidden) return;
+  standby.classList.add('hushed');
+  bootStage.hidden = false;
+  bootStage.classList.remove('away');
+  void bootStage.offsetWidth; // 애니메이션을 처음부터 다시 돌리려면 한 번 읽어야 한다
+  bootStage.classList.add('in');
+  window.setTimeout(dismissIdentity, 900);
 }
 
 /** 귀를 연다. 기기에 맞는 음성 인식을 골라 쓰고, 한 번 열면 계속 듣는다. */
@@ -294,7 +354,11 @@ async function openHolodesk(openingLine?: string): Promise<void> {
   statusLabel.textContent = 'HOLODESK · BOOTING';
 
   try {
-    camera = await startCamera(video);
+    // 대기 중에 이미 켜 둔 방 화면을 그대로 넘겨받는다. 없으면 그때 켠다.
+    await showRoom();
+    camera = roomCam ? { video, width: roomCam.width, height: roomCam.height } : await startCamera(video);
+    room.hidden = true;
+    roomTint.hidden = true;
   } catch {
     showToast('웹캠을 못 켰어요. 브라우저에서 카메라를 허용해 주세요.');
     statusLabel.textContent = 'CAMERA · DENIED';
@@ -357,7 +421,6 @@ async function openHolodesk(openingLine?: string): Promise<void> {
 
 function closeHolodesk(): void {
   cancelAnimationFrame(frameId);
-  if (camera) stopCamera(video);
   hands?.close();
   faces?.close();
   depthReader?.close();
@@ -365,8 +428,13 @@ function closeHolodesk(): void {
   mic?.close();
   mic = null;
   stage?.dispose();
-  // 귀는 그대로 열어 둔다. 작업대만 닫고 자비스는 계속 대기한다.
+  // 귀도 방 화면도 그대로 둔다. 작업대만 닫고 자비스는 계속 대기한다.
   camera = null;
+  if (roomCam) {
+    room.hidden = false;
+    roomTint.hidden = false;
+    void room.play().catch(() => undefined);
+  }
   hands = null;
   depthReader = null;
   objectSegmenter = null;
@@ -868,6 +936,12 @@ el('screenRead').addEventListener('click', () => {
   void askAndSpeak('이 화면에 무슨 대화가 오갔는지 한국어로 짧게 요약해 줘.', true);
 });
 
+// 창을 떠날 때는 웹캠을 완전히 끈다.
+window.addEventListener('pagehide', () => {
+  if (roomCam) stopCamera(room);
+  roomCam = null;
+});
+
 // 한참 조용하면 자비스가 먼저 한마디 한다.
 window.setInterval(() => {
   if (!awake || thinking) return;
@@ -892,8 +966,12 @@ function run(intent: Intent): void {
       return;
     case 'wake':
       playSweep();
-      if (!awake) void runBoot();
-      else speak(wakeLine(moodNow(), Math.random()));
+      if (!awake) {
+        void runBoot();
+      } else {
+        if (hud.hidden) flashIdentity();
+        speak(wakeLine(moodNow(), Math.random()));
+      }
       return;
     case 'open':
       if (camera) showToast('이미 켜져 있어요');

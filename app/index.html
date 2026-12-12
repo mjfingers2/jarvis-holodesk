@@ -20,20 +20,35 @@
     </script>
   </head>
   <body>
+    <!-- 모든 화면 뒤에 깔리는 방 — 자비스가 깨어 있는 동안 웹캠으로 비춘다 -->
+    <video id="room" playsinline muted aria-hidden="true" hidden></video>
+    <div id="roomTint" aria-hidden="true" hidden></div>
+
     <!-- 깨어날 때 화면을 쓸고 지나가는 빛 -->
     <div id="sweep" aria-hidden="true"></div>
 
     <!-- 부팅 화면 + 대기 모드 (자비스는 여기서 깨어 있고, 홀로데스크는 불러야 열린다) -->
     <section id="boot">
-      <div class="ring">
-        <span class="ring-a"></span><span class="ring-b"></span><span class="ring-c"></span>
-        <span class="core"></span>
+      <!-- 부를 때마다 떴다가 삭 걷히는 큰 화면 -->
+      <div id="bootStage">
+        <div class="ring">
+          <span class="ring-a"></span><span class="ring-b"></span><span class="ring-c"></span>
+          <span class="core"></span>
+        </div>
+        <h1>J.A.R.V.I.S.</h1>
+        <p id="bootLine">시작하려면 아래를 누르세요</p>
+        <button id="bootStart" type="button">자비스 깨우기</button>
+        <p class="tiny" id="bootNote">카메라와 마이크를 씁니다. 사진·소리는 어디에도 보내지 않고 이 기기 안에서만 씁니다.</p>
       </div>
-      <h1>J.A.R.V.I.S.</h1>
-      <p id="bootLine">시작하려면 아래를 누르세요</p>
-      <button id="bootStart" type="button">자비스 깨우기</button>
 
-      <div id="standby" hidden>
+      <!-- 큰 화면이 걷히고 나면 이것만 방 위에 떠다닌다 -->
+      <div id="standby" class="hushed" hidden>
+        <div id="standbyMark">
+          <div class="ring mini">
+            <span class="ring-a"></span><span class="ring-b"></span><span class="core"></span>
+          </div>
+          <span class="tag">J.A.R.V.I.S.</span>
+        </div>
         <p id="standbyLine">무엇을 도와드릴까요?</p>
         <form id="standbyForm" autocomplete="off">
           <input id="standbySay" type="text" placeholder="“자비스” 하고 부르거나, 여기에 적으세요" />
@@ -48,8 +63,6 @@
         </div>
         <p id="standbyHeard" class="heard"></p>
       </div>
-
-      <p class="tiny" id="bootNote">카메라와 마이크를 씁니다. 사진·소리는 어디에도 보내지 않고 이 기기 안에서만 씁니다.</p>
     </section>
 
     <!-- 홀로데스크 -->
