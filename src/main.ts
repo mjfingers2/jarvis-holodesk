@@ -48,6 +48,7 @@ import { drawHud, type ScanPreview } from './ui/hud';
 import { drawInstruments, type Readout } from './ui/instruments';
 import { createVoice } from './voice';
 import { isNativeApp, startNativeListening } from './mobileVoice';
+import { keepScreenAwake } from './wakeLock';
 
 const CYAN = 0x5fe3ff;
 const GOLD = 0xffc761;
@@ -122,6 +123,8 @@ let lightTick = 0;
 let faceCheckedAt = 0;
 /** 아이폰 앱에서 듣기를 멈추는 함수 */
 let stopNativeEars: (() => void) | null = null;
+// 휴대폰에서 화면이 꺼지면 마이크도 같이 놓아 버려서, 쓰는 동안은 깨워 둔다.
+let releaseScreen: (() => void) | null = null;
 let stage: Stage | null = null;
 let desk: Desk = createDesk(6);
 let background: ImageData | null = null;
@@ -292,7 +295,8 @@ async function openHolodesk(openingLine?: string): Promise<void> {
     });
   } else if (voice.supported) {
     voice.listen(onHeard);
-    heard.textContent = '듣고 있어요…';
+    releaseScreen = keepScreenAwake();
+    heard.textContent = '듣고 있어요… “자비스” 하고 불러도 됩니다.';
   } else {
     heard.textContent = '이 브라우저는 음성 인식이 없어요. 아래 칸에 적거나 단추를 누르세요.';
   }
@@ -321,6 +325,8 @@ function closeHolodesk(): void {
   voice.stop();
   stopNativeEars?.();
   stopNativeEars = null;
+  releaseScreen?.();
+  releaseScreen = null;
   camera = null;
   hands = null;
   depthReader = null;
