@@ -28,12 +28,12 @@ import { measureMotion, sampleHand, type HandSample, type Motion } from './core/
 import { pickSharpestFrame, readLight, type Light } from './core/imagestats';
 import { extractObject, type DepthMap } from './core/silhouette';
 import { createSmoother, smoothFace, smoothHands } from './core/smooth';
-import { bakeParts, detectOrientedBox, stackPlan, type Part } from './core/mesh';
+import { bakeParts, stackPlan, type Part } from './core/mesh';
 import { toGLB } from './core/glb';
 import { makeProduct } from './core/product';
 import { grabFrame, startCamera, stopCamera, type Camera } from './vision/camera';
 import { createHandReader, type HandReader } from './vision/hands';
-import { addSideView, scanObject, setScanShape, type ScanResult, type ScanShape } from './vision/scan';
+import { addSideView, reconstructReal3D, scanObject, type ScanResult } from './vision/scan';
 import { createDepthReader, type DepthReader } from './vision/depth';
 import { createFaceReader, type FaceReader } from './vision/face';
 import { createObjectSegmenter, type ObjectSegmenter } from './vision/segmenter';
@@ -442,7 +442,6 @@ function loop(now: number): void {
             y1: (cut.box.y1 + 1) / cut.height,
           },
           mask: { data: cut.mask, width: cut.width, height: cut.height },
-          isBox: detectOrientedBox(cut).isBox,
           aim: scanAim,
         }
       : { box: null, aim: scanAim };
@@ -1099,15 +1098,23 @@ function doScan(bestFrame?: ImageData, frameDepth: DepthMap | null = null): void
 
   showScan(scan);
   renderCards();
-  const msg =
-    result.shape === 'box'
-      ? `스캔 완료됐습니다. 반듯한 직육면체 형태로 공간에 띄워 두었죠.`
-      : result.shape === 'depth'
-        ? `스캔 완료됐습니다. 앞뒤 깊이감까지 살려서 공간에 띄워 두었죠.`
-        : result.shape === 'inflate'
-          ? `스캔 완료됐습니다. 형태 그대로 입체로 띄워 두었습니다.`
-          : `스캔 완료됐습니다. 원하시면 측면도 한 번 더 찍어 두께를 맞추실 수 있습니다.`;
-  speak(msg);
+  speak('스캔 완료됐습니다. 모양을 그대로 복원하는 중이에요, 잠시만요.');
+  showToast('AI 가 물건 모양 그대로 3D 로 복원하는 중…');
+
+  // 모양을 도형에 끼워맞추지 않고, AI 3D 복원으로 진짜 모양·색 그대로 바꿔 끼운다.
+  void reconstructReal3D(result).then((real) => {
+    if (!real) {
+      showToast('3D 복원 서버에 연결하지 못해 기본 입체로 두었어요.');
+      return;
+    }
+    scan.result = real;
+    if (scans.includes(scan) && currentParts?.[0]?.texture === result.texture && currentParts.length === 1) {
+      showScan(scan);
+    }
+    renderCards();
+    showToast(`${scan.label} 진짜 3D 모양으로 복원했어요.`);
+    speak('복원 끝났습니다. 돌려서 보셔도 됩니다.');
+  });
 }
 
 /** 스캔 하나를 사진까지 입혀서 띄운다. */
@@ -1133,6 +1140,10 @@ function doSideScan(): void {
   const scan = scans[scans.length - 1];
   if (!camera || (!background && !objectSegmenter) || !scan) {
     showToast('먼저 앞에서 한 번 스캔해 주세요.');
+    return;
+  }
+  if (scan.result.isAi3D) {
+    showToast('이미 AI 가 모든 면을 복원했어요. 옆면은 따로 안 찍어도 돼요.');
     return;
   }
   const better = addSideView(scan.result, grabFrame(camera), background, {
@@ -1186,28 +1197,9 @@ function renderCards(): void {
       const actions = document.createElement('div');
       actions.className = 'card-actions';
 
-      const toggleBtn = document.createElement('button');
-      toggleBtn.type = 'button';
-      toggleBtn.className = 'card-btn';
-      const shapeOrder: ScanShape[] = scan.result.depthMap
-        ? ['box', 'depth', 'inflate', 'revolve']
-        : ['box', 'inflate', 'revolve'];
-      const shapeName: Record<ScanShape, string> = {
-        box: '직육면체',
-        depth: '깊이',
-        inflate: '입체',
-        revolve: '원통',
-      };
-      toggleBtn.textContent = shapeName[scan.result.shape];
-      toggleBtn.title = '3D 모양 바꾸기 (직육면체 ↔ 깊이 3D ↔ 실루엣 입체 ↔ 원통)';
-      toggleBtn.addEventListener('click', (event) => {
-        event.stopPropagation();
-        const at = shapeOrder.indexOf(scan.result.shape);
-        const nextShape = shapeOrder[(at + 1) % shapeOrder.length] ?? 'inflate';
-        scan.result = setScanShape(scan.result, nextShape);
-        showScan(scan);
-        renderCards();
-      });
+      const tag = document.createElement('span');
+      tag.className = 'card-btn';
+      tag.textContent = scan.result.isAi3D ? 'AI 3D' : '복원 중';
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
@@ -1228,7 +1220,7 @@ function renderCards(): void {
         }
       });
 
-      actions.append(toggleBtn, delBtn);
+      actions.append(tag, delBtn);
       head.append(no, actions);
 
       const input = document.createElement('input');
@@ -1293,16 +1285,22 @@ function exportGLB(): void {
   }
   say('export');
 
+  // 스캔 하나만 띄운 상태이고 AI 가 만든 원본 .glb 가 있으면 손실 없이 그대로 내려준다.
+  const single =
+    currentParts.length === 1
+      ? scans.find((scan) => scan.result.texture === currentParts?.[0]?.texture)
+      : undefined;
   const mesh = bakeParts(currentParts);
   const gold = currentColor === GOLD;
-  // 합친 것은 부품마다 사진이 달라서, 첫 부품 사진만 넣는다 (단색보다는 훨씬 가깝다)
-  const photo = scans.find((scan) => scan.result.texture === currentParts?.[0]?.texture)?.result.texturePng;
-  const glb = toGLB(
-    mesh,
-    currentName,
-    gold ? [0.95, 0.72, 0.28] : [0.37, 0.82, 1],
-    photo ? { png: photo } : null,
-  );
+  const photo = scans.find((scan) => scan.result.texture === currentParts?.[0]?.texture)?.result;
+  const glb =
+    single?.result.rawGlb ??
+    toGLB(
+      mesh,
+      currentName,
+      gold ? [0.95, 0.72, 0.28] : [0.37, 0.82, 1],
+      photo ? { png: photo.texturePng, mimeType: photo.textureMime } : null,
+    );
   const url = URL.createObjectURL(new Blob([glb], { type: 'model/gltf-binary' }));
   const link = document.createElement('a');
   link.href = url;

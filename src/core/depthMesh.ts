@@ -23,9 +23,9 @@ export interface DepthMeshOptions {
 export function estimateDepthTilt(
   cutout: Cutout,
   depth: DepthMap | null,
-  maxTilt = 0.45,
+  maxTilt = 0.55,
 ): { readonly tiltX: number; readonly tiltY: number } {
-  if (!depth || depth.width !== cutout.width || depth.height !== cutout.height || cutout.pixels < 16) {
+  if (!depth || depth.width !== cutout.width || depth.height !== cutout.height || cutout.pixels < 12) {
     return { tiltX: 0, tiltY: 0 };
   }
   const { box, mask, width } = cutout;
@@ -33,6 +33,7 @@ export function estimateDepthTilt(
   const bh = Math.max(1, box.y1 - box.y0 + 1);
   const aspect = bh / bw;
   const step = Math.max(1, Math.floor(Math.min(bw, bh) / 36));
+  const skipRim = Math.min(bw, bh) >= 14;
 
   let n = 0;
   let sumX = 0;
@@ -48,8 +49,9 @@ export function estimateDepthTilt(
       const gx = box.x0 + lx;
       const idx = gy * width + gx;
       if (mask[idx] !== 1) continue;
-      // 가장자리 2px 은 배경 깊이가 섞일 수 있으므로 안쪽 픽셀을 우선 쓴다
+      // 충분히 넓은 물건은 가장자리 2px 의 배경 깊이 번짐을 제외한다
       if (
+        skipRim &&
         lx > 2 &&
         lx < bw - 3 &&
         ly > 2 &&
@@ -59,7 +61,7 @@ export function estimateDepthTilt(
         continue;
       }
       const x = lx / bw - 0.5;
-      const y = (0.5 - ly / bh) * aspect;
+      const y = (1 - ly / bh) * aspect;
       const d = depth.data[idx] ?? 0;
       xs.push(x);
       ys.push(y);
@@ -71,7 +73,7 @@ export function estimateDepthTilt(
     }
   }
 
-  if (n < 12) return { tiltX: 0, tiltY: 0 };
+  if (n < 8) return { tiltX: 0, tiltY: 0 };
   const meanX = sumX / n;
   const meanY = sumY / n;
   const meanD = sumD / n;
@@ -92,17 +94,22 @@ export function estimateDepthTilt(
     syd += dy * dd;
   }
 
-  const det = sxx * syy - sxy * sxy;
-  if (Math.abs(det) < 1e-6) return { tiltX: 0, tiltY: 0 };
-
   const sorted = ds.slice().sort((a, b) => a - b);
   const rawSpan = (sorted[Math.floor(n * 0.95)] ?? 0) - (sorted[Math.floor(n * 0.05)] ?? 0);
-  // 실제 깊이 차이가 아주 작으면(정면으로 반듯하게 든 지우개) 억지로 기울이지 않는다
   if (rawSpan < 0.12) return { tiltX: 0, tiltY: 0 };
 
-  const scale = 0.55 / Math.max(0.38, rawSpan);
-  const ax = ((syy * sxd - sxy * syd) / det) * scale;
-  const ay = ((sxx * syd - sxy * sxd) / det) * scale;
+  const scale = 0.58 / Math.max(0.38, rawSpan);
+  const det = sxx * syy - sxy * sxy;
+  let ax = 0;
+  let ay = 0;
+  if (Math.abs(det) >= 1e-6) {
+    ax = ((syy * sxd - sxy * syd) / det) * scale;
+    ay = ((sxx * syd - sxy * sxd) / det) * scale;
+  } else if (sxx > syy && sxx > 1e-6) {
+    ax = (sxd / sxx) * scale;
+  } else if (syy > 1e-6) {
+    ay = (syd / syy) * scale;
+  }
 
   return {
     tiltX: clampRange(ax, -maxTilt, maxTilt),
@@ -297,7 +304,8 @@ export function buildDepthMesh(
     }
   }
 
-  // 4. 최소 0.36 이상의 유효 깊이 범위(effectiveSpan)로 정규화해 작은 명암 노이즈가 20배 뻥튀기되는 걸 막는다!
+  // 4. 중심면은 최소제곱 선형 평면(tiltX*x + tiltY*y)으로 곧게 잡아 일자 물건이 바나나처럼 휘는 걸 막고,
+  //    로컬 깊이 차이는 ±0.03 이내의 완만한 입체 굴곡으로만 더한다!
   const activeDepths: number[] = [];
   for (let i = 0; i < totalVerts; i++) {
     if (hasDepth[i] === 1) activeDepths.push(vertDepth[i] ?? 0);
@@ -308,9 +316,11 @@ export function buildDepthMesh(
   const zHigh = activeDepths[Math.min(activeDepths.length - 1, Math.floor(activeDepths.length * 0.95))] ?? 1;
   const zMid = (zLow + zHigh) * 0.5;
   const rawSpan = Math.max(0, zHigh - zLow);
-  const effectiveSpan = Math.max(0.36, rawSpan);
+  const effectiveSpan = Math.max(0.38, rawSpan);
 
   const depthAmplitude = options.depthAmplitude ?? 0.58;
+  const tilt = estimateDepthTilt(cutout, depth, depthAmplitude);
+  const midY = aspect * 0.5;
   const baseThickness = options.baseThickness ?? 0.28;
   const halfThick = Math.min(baseThickness * 0.5, Math.max(0.035, maxDist * 0.88));
   const bevel = Math.max(stepX * 1.5, Math.min(maxDist, halfThick * 1.15));
@@ -327,16 +337,21 @@ export function buildDepthMesh(
     const gx = vi % vxCount;
     const gy = (vi - gx) / vxCount;
 
-    const centered = hasDepth[vi] === 1 ? clampRange(((vertDepth[vi] ?? zMid) - zMid) / effectiveSpan, -0.55, 0.55) : 0;
-    const centerZ = centered * depthAmplitude;
+    const x = gx / gridCols - 0.5;
+    const y = (1 - gy / gridRows) * aspect;
+
+    // 선형 평면(직선을 100% 직선으로 보존!) + 미세 표면 요철만 반영
+    const planeZ = clampRange(tilt.tiltX * x + tilt.tiltY * (y - midY), -depthAmplitude * 0.6, depthAmplitude * 0.6);
+    const localNorm = hasDepth[vi] === 1 ? ((vertDepth[vi] ?? zMid) - zMid) / effectiveSpan : 0;
+    const subtleRelief = clampRange(localNorm * 0.06, -0.025, 0.025);
+    const centerZ = planeZ + subtleRelief;
+
     const d = Math.max(0, dist[vi] ?? 0);
     const t = clamp01(d / bevel);
     const dome = Math.sqrt(Math.max(0, 1 - (1 - t) * (1 - t)));
 
     const z = front ? centerZ + dome * halfThick : centerZ - dome * halfThick;
 
-    const x = gx / gridCols - 0.5;
-    const y = (1 - gy / gridRows) * aspect;
     const idx = positions.length / 3;
     positions.push(x, y, z);
     uvs.push(clampRange(gx / gridCols, 0.008, 0.992), clampRange(gy / gridRows, 0.008, 0.992));

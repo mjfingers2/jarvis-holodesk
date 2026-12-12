@@ -281,6 +281,8 @@ export interface OrientedBox {
   readonly fill: number;
   /** 직육면체(지우개·상자·스마트폰 등)로 볼 수 있는지 */
   readonly isBox: boolean;
+  /** 곧은 일자 막대/기둥(연필·볼펜·젓가락·마커 등)으로 볼 수 있는지 */
+  readonly isRod: boolean;
 }
 
 /**
@@ -294,7 +296,16 @@ export function detectOrientedBox(cutout: Cutout): OrientedBox {
   const bh = Math.max(1, box.y1 - box.y0 + 1);
 
   if (cutout.pixels < 16 || bw < 4 || bh < 4) {
-    return { cx: bw / 2, cy: bh / 2, halfW: bw / 2, halfH: bh / 2, angle: 0, fill: 0, isBox: false };
+    return {
+      cx: bw / 2,
+      cy: bh / 2,
+      halfW: bw / 2,
+      halfH: bh / 2,
+      angle: 0,
+      fill: 0,
+      isBox: false,
+      isRod: false,
+    };
   }
 
   // 경계 픽셀만 모아도 외접 직사각형 범위는 전체 픽셀과 100% 동일하며 훨씬 빠르다
@@ -399,11 +410,57 @@ export function detectOrientedBox(cutout: Cutout): OrientedBox {
   const thirdCorner = cornerRates[2] ?? 0;
   const elongation = Math.max(obbW, obbH) / Math.max(1, Math.min(obbW, obbH));
 
-  // 연필처럼 아주 가늘고 긴 막대(elongation > 4.2)는 제외하고, 지우개·상자·스마트폰을 직육면체로 판정
+  // 길쭉한 물건(연필·펜·자 등)이 원래 곧은 일자 물건인지, 아니면 바나나처럼 실제로 휜 물건인지 판정한다
+  const SLICES = 8;
+  const sliceSum = new Float64Array(SLICES);
+  const sliceCount = new Int32Array(SLICES);
+  const uIsLong = obbW >= obbH;
+  const longHalf = Math.max(0.5, uIsLong ? halfW : halfH);
+
+  for (let ly = 0; ly < bh; ly += step) {
+    for (let lx = 0; lx < bw; lx += step) {
+      if (mask[(box.y0 + ly) * width + (box.x0 + lx)] !== 1) continue;
+      const dx = lx - cx;
+      const dy = ly - cy;
+      const u = dx * c + dy * s;
+      const v = -dx * s + dy * c;
+      const along = uIsLong ? u : v;
+      const across = uIsLong ? v : u;
+      const norm = clampRange((along / longHalf + 1) * 0.5, 0, 0.9999);
+      const bin = Math.floor(norm * SLICES);
+      sliceSum[bin] = (sliceSum[bin] ?? 0) + across;
+      sliceCount[bin] = (sliceCount[bin] ?? 0) + 1;
+    }
+  }
+
+  let activeSlices = 0;
+  const offsets: number[] = [];
+  for (let bIdx = 0; bIdx < SLICES; bIdx++) {
+    const cnt = sliceCount[bIdx] ?? 0;
+    if (cnt > 0) {
+      activeSlices++;
+      offsets.push(Math.abs((sliceSum[bIdx] ?? 0) / cnt));
+    }
+  }
+  offsets.sort((a, b) => a - b);
+  // 손가락이 쥔 1~2구간은 약간 치우쳐도, 상위 75% 구간의 중심선이 직선에서 4.5% 이내면 곧은 일자 물건이다!
+  const straightErr =
+    offsets.length > 0 ? (offsets[Math.min(offsets.length - 1, Math.floor(offsets.length * 0.72))] ?? 999) : 999;
+  const longLen = Math.max(obbW, obbH);
+  const isStraight = activeSlices >= 6 && straightErr <= longLen * 0.05;
+
+  // 지우개·상자·스마트폰·각진 자는 직육면체(isBox)로 판정
   const isBox =
-    elongation <= 4.2 &&
-    ((fill >= 0.8 && topTwoCorners >= 0.62 && thirdCorner >= 0.42) ||
-      (fill >= 0.86 && topTwoCorners >= 0.7));
+    elongation <= 4.5 &&
+    ((fill >= 0.75 && topTwoCorners >= 0.58 && thirdCorner >= 0.36) ||
+      (fill >= 0.83 && topTwoCorners >= 0.65));
+
+  // 연필·볼펜·젓가락·마커처럼 길쭉하고 곧은 일자 물건은 직선 기둥(isRod)으로 판정
+  const isRod =
+    !isBox &&
+    elongation >= 2.6 &&
+    isStraight &&
+    fill >= 0.48;
 
   return {
     cx,
@@ -413,6 +470,7 @@ export function detectOrientedBox(cutout: Cutout): OrientedBox {
     angle: bestAngle,
     fill,
     isBox,
+    isRod,
   };
 }
 
@@ -555,6 +613,210 @@ export function buildBoxMesh(
   }
 
   const positionArray = new Float32Array(positions);
+  return {
+    positions: positionArray,
+    normals: computeNormals(positionArray, indices),
+    uvs: new Float32Array(uvs),
+    indices: new Uint32Array(indices),
+  };
+}
+
+/**
+ * 연필·볼펜·막대기처럼 곧은 일자 물건을 위한 "휘어짐 0% 직선 원기둥" 3D 메쉬를 만든다.
+ * - 손가락에 가려 옆이 살짝 파였거나 깊이 맵 가장자리가 번져도 중심축을 100% 일직선으로 고정한다.
+ * - 몸통 굵기는 중앙값 반지름으로 매끈하게 통일하고, 양끝(연필심·펜촉)만 대칭 테이퍼를 허용한다.
+ */
+export function buildRodMesh(
+  cutout: Cutout,
+  options: {
+    readonly obb?: OrientedBox;
+    readonly tiltAlong?: number;
+    readonly segments?: number;
+    readonly rows?: number;
+  } = {},
+): Mesh {
+  const { box, mask, width } = cutout;
+  const bw = Math.max(1, box.x1 - box.x0 + 1);
+  const bh = Math.max(1, box.y1 - box.y0 + 1);
+  if (cutout.pixels === 0) return emptyMesh();
+
+  const aspect = bh / bw;
+  const obb = options.obb ?? detectOrientedBox(cutout);
+  const segs = Math.max(12, options.segments ?? 24);
+  const rows = Math.max(9, options.rows ?? 29);
+
+  const c = Math.cos(obb.angle);
+  const s = Math.sin(obb.angle);
+  const uIsLong = obb.halfW >= obb.halfH;
+  const longHalf = Math.max(1, uIsLong ? obb.halfW : obb.halfH);
+  const shortHalf = Math.max(0.5, uIsLong ? obb.halfH : obb.halfW);
+
+  // 픽셀 공간에서 긴 축 단위벡터 (ax, ay) 와 수직 단위벡터 (pxN, pyN)
+  const ax = uIsLong ? c : -s;
+  const ay = uIsLong ? s : c;
+  const pxN = -ay;
+  const pyN = ax;
+
+  // 각 줄(s ∈ [-1, 1])에서 실제 반폭을 측정해 몸통 중앙값 반지름과 양끝 연필심 테이퍼를 구한다
+  const measuredRadii = new Float32Array(rows);
+  const probeMax = Math.ceil(shortHalf * 1.35) + 1;
+  const bodySamples: number[] = [];
+
+  for (let r = 0; r < rows; r++) {
+    const t = (r / (rows - 1)) * 2 - 1; // -1 .. +1
+    const basePx = obb.cx + ax * longHalf * t;
+    const basePy = obb.cy + ay * longHalf * t;
+    let maxAbs = 0;
+    for (let d = -probeMax; d <= probeMax; d++) {
+      const lx = Math.round(basePx + pxN * d);
+      const ly = Math.round(basePy + pyN * d);
+      if (lx < 0 || lx >= bw || ly < 0 || ly >= bh) continue;
+      if (mask[(box.y0 + ly) * width + (box.x0 + lx)] === 1) {
+        const ad = Math.abs(d) + 0.5;
+        if (ad > maxAbs) maxAbs = ad;
+      }
+    }
+    measuredRadii[r] = maxAbs;
+    if (Math.abs(t) <= 0.72 && maxAbs > 0) {
+      bodySamples.push(maxAbs);
+    }
+  }
+
+  bodySamples.sort((a, b) => a - b);
+  const bodyRadiusPx =
+    bodySamples.length > 0
+      ? (bodySamples[Math.floor(bodySamples.length * 0.55)] ?? shortHalf)
+      : shortHalf;
+
+  // 3D 공간에서의 중심축 시작점·끝점 (100% 완벽한 일직선!)
+  const startPx = obb.cx - ax * longHalf;
+  const startPy = obb.cy - ay * longHalf;
+  const endPx = obb.cx + ax * longHalf;
+  const endPy = obb.cy + ay * longHalf;
+
+  const startX = startPx / bw - 0.5;
+  const startY = (1 - startPy / bh) * aspect;
+  const endX = endPx / bw - 0.5;
+  const endY = (1 - endPy / bh) * aspect;
+
+  // 3D 평면에서의 진행 단위벡터 T 와 수직 단위벡터 N (N × T = +Z 가 되도록 오른손 방향 고정)
+  const dirX = endX - startX;
+  const dirY = endY - startY;
+  const dirLen = Math.hypot(dirX, dirY) || 1;
+  const tx = dirX / dirLen;
+  const ty = dirY / dirLen;
+  const nx3 = ty;
+  const ny3 = -tx;
+
+  // 픽셀 반지름 1px 에 해당하는 3D 반지름 비율
+  const radScale3D = Math.hypot(pxN / bw, (-pyN / bh) * aspect);
+  const tilt = clampRange(options.tiltAlong ?? 0, -0.4, 0.4);
+
+  // UV 샘플링 시(pxN, pyN) 부호를 3D (nx3, ny3) 방향과 일치시킨다
+  const dotSign = nx3 * (pxN / bw) + ny3 * ((-pyN / bh) * aspect) >= 0 ? 1 : -1;
+
+  const rawPositions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const rowRadii3D = new Float32Array(rows);
+  for (let r = 0; r < rows; r++) {
+    const t = (r / (rows - 1)) * 2 - 1;
+    const edgeZone = Math.max(0, (Math.abs(t) - 0.78) / 0.22); // 양끝 11% 구간만 테이퍼 허용
+    let rPx = bodyRadiusPx;
+    if (edgeZone > 0) {
+      const m = measuredRadii[r] ?? bodyRadiusPx;
+      const tapered = Math.min(bodyRadiusPx, Math.max(bodyRadiusPx * 0.18, m));
+      rPx = bodyRadiusPx * (1 - edgeZone) + tapered * edgeZone;
+    }
+    rowRadii3D[r] = Math.max(0.008, rPx * radScale3D);
+  }
+
+  for (let r = 0; r < rows; r++) {
+    const frac = r / (rows - 1);
+    const t = frac * 2 - 1;
+    const cx3 = startX + dirX * frac;
+    const cy3 = startY + dirY * frac;
+    const cz3 = tilt * t;
+    const rad3 = rowRadii3D[r]!;
+
+    const basePx = obb.cx + ax * longHalf * t;
+    const basePy = obb.cy + ay * longHalf * t;
+    const uvRadPx = Math.min(bodyRadiusPx, rad3 / Math.max(1e-5, radScale3D)) * 0.85;
+
+    for (let k = 0; k < segs; k++) {
+      const phi = (k / segs) * Math.PI * 2;
+      const cosP = Math.cos(phi);
+      const sinP = Math.sin(phi);
+
+      const x = cx3 + nx3 * rad3 * cosP;
+      const y = cy3 + ny3 * rad3 * cosP;
+      const z = cz3 + rad3 * sinP;
+      rawPositions.push(x, y, z);
+
+      const samplePx = basePx + pxN * dotSign * cosP * uvRadPx;
+      const samplePy = basePy + pyN * dotSign * cosP * uvRadPx;
+      uvs.push(
+        clampRange(samplePx / Math.max(1, bw - 1), 0.01, 0.99),
+        clampRange(samplePy / Math.max(1, bh - 1), 0.01, 0.99),
+      );
+    }
+  }
+
+  for (let r = 0; r < rows - 1; r++) {
+    const rowA = r * segs;
+    const rowB = (r + 1) * segs;
+    for (let k = 0; k < segs; k++) {
+      const nextK = (k + 1) % segs;
+      const a = rowA + k;
+      const b = rowA + nextK;
+      const cIdx = rowB + k;
+      const d = rowB + nextK;
+      indices.push(a, cIdx, b, b, cIdx, d);
+    }
+  }
+
+  // 양끝 마개(Cap) 닫기
+  const startCapIdx = rawPositions.length / 3;
+  rawPositions.push(startX, startY, -tilt);
+  uvs.push(
+    clampRange((obb.cx - ax * longHalf * 0.92) / Math.max(1, bw - 1), 0.01, 0.99),
+    clampRange((obb.cy - ay * longHalf * 0.92) / Math.max(1, bh - 1), 0.01, 0.99),
+  );
+  for (let k = 0; k < segs; k++) {
+    indices.push(startCapIdx, k, (k + 1) % segs);
+  }
+
+  const endCapIdx = rawPositions.length / 3;
+  rawPositions.push(endX, endY, tilt);
+  uvs.push(
+    clampRange((obb.cx + ax * longHalf * 0.92) / Math.max(1, bw - 1), 0.01, 0.99),
+    clampRange((obb.cy + ay * longHalf * 0.92) / Math.max(1, bh - 1), 0.01, 0.99),
+  );
+  const lastRow = (rows - 1) * segs;
+  for (let k = 0; k < segs; k++) {
+    indices.push(endCapIdx, lastRow + ((k + 1) % segs), lastRow + k);
+  }
+
+  // 바닥을 y = 0, 가로 중심을 x = 0 에 정렬
+  let minY = Infinity;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (let i = 0; i < rawPositions.length; i += 3) {
+    const x = rawPositions[i]!;
+    const y = rawPositions[i + 1]!;
+    if (y < minY) minY = y;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+  }
+  const midX = (minX + maxX) / 2;
+  const positionArray = new Float32Array(rawPositions.length);
+  for (let i = 0; i < rawPositions.length; i += 3) {
+    positionArray[i] = rawPositions[i]! - midX;
+    positionArray[i + 1] = rawPositions[i + 1]! - minY;
+    positionArray[i + 2] = rawPositions[i + 2]!;
+  }
+
   return {
     positions: positionArray,
     normals: computeNormals(positionArray, indices),

@@ -355,10 +355,9 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       const old = view.mesh.material as THREE.Material;
       old.dispose();
       view.mesh.material = makeMaterial(options.mode, color, planes, view.photo);
-      view.edges.visible = options.mode === 'blueprint' || options.mode === 'xray' || options.mode === 'solid';
+      view.edges.visible = options.mode === 'blueprint' || options.mode === 'xray';
       (view.edges.material as THREE.LineBasicMaterial).clippingPlanes = planes;
-      (view.edges.material as THREE.LineBasicMaterial).opacity =
-        options.mode === 'solid' ? 0.26 : options.mode === 'xray' ? 0.45 : 0.9;
+      (view.edges.material as THREE.LineBasicMaterial).opacity = options.mode === 'xray' ? 0.45 : 0.9;
     }
   }
 

@@ -114,4 +114,57 @@ describe('buildDepthMesh', () => {
     // 예전에는 0.07 차이를 0.62 로 뻥튀기해 ±0.35 넘게 구겨졌으나, 이제는 매끈한 두께 안에 머문다
     expect(bounds.max[2] - bounds.min[2]).toBeLessThan(0.32);
   });
+
+  it('일자 막대의 가운데(손 근처)만 깊이가 가깝고 양끝은 배경 번짐으로 멀게 찍혀도 바나나처럼 휘지 않는다', () => {
+    const w = 48;
+    const h = 64;
+    const bgData = new Uint8ClampedArray(w * h * 4);
+    const frData = new Uint8ClampedArray(w * h * 4);
+    const depthData = new Float32Array(w * h).fill(0.2);
+    for (let i = 0; i < w * h; i++) {
+      bgData[i * 4 + 3] = 255;
+      frData[i * 4 + 3] = 255;
+    }
+    // 세로 일자 막대(x=20..27, y=6..57): 한가운데(y=31.5)는 0.90 으로 가깝고, 위·아래 양끝은 0.30 으로 대칭 번짐!
+    for (let y = 6; y <= 57; y++) {
+      const t = (y - 31.5) / 25.5; // -1 .. +1
+      const archDepth = 0.9 - 0.6 * t * t;
+      for (let x = 20; x <= 27; x++) {
+        const p = (y * w + x) * 4;
+        frData[p] = 240;
+        frData[p + 1] = 190;
+        frData[p + 2] = 35;
+        depthData[y * w + x] = archDepth;
+      }
+    }
+    const cut = extractObject(
+      { data: frData, width: w, height: h },
+      { data: bgData, width: w, height: h },
+      { rows: 24 },
+    );
+    expect(cut).not.toBeNull();
+    if (!cut) return;
+
+    const mesh = buildDepthMesh(cut, { data: depthData, width: w, height: h }, { cols: 16, rows: 40 });
+    const bounds = meshBounds(mesh);
+    const height = bounds.max[1] - bounds.min[1];
+    let midZ = 0;
+    let midN = 0;
+    let endZ = 0;
+    let endN = 0;
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const y = mesh.positions[i + 1] ?? 0;
+      const z = mesh.positions[i + 2] ?? 0;
+      const normY = (y - bounds.min[1]) / Math.max(1e-5, height);
+      if (normY > 0.4 && normY < 0.6) {
+        midZ += z;
+        midN++;
+      } else if (normY < 0.15 || normY > 0.85) {
+        endZ += z;
+        endN++;
+      }
+    }
+    // 예전에는 가운데가 앞으로 불룩 튀어나와 midZ - endZ > 0.30 인 바나나 모양이 됐으나, 이제는 0.05 미만으로 곧다!
+    expect(Math.abs(midZ / Math.max(1, midN) - endZ / Math.max(1, endN))).toBeLessThan(0.05);
+  });
 });

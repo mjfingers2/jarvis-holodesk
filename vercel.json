@@ -6,6 +6,9 @@
   "functions": {
     "api/tts.mjs": {
       "maxDuration": 60
+    },
+    "api/recon3d.mjs": {
+      "maxDuration": 60
     }
   },
   "headers": [

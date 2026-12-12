@@ -1,9 +1,8 @@
 /**
- * 웹캠 사진 한 장을 "깔끔하게 오려 낸 물건 + 반듯한 직육면체/입체 3D 덩어리" 로 바꾼다.
- * - AI 물건 세그멘터(ObjectSegmenter)가 있으면 배경 사진 빼기 없이도 사람·손을 빼고 물건만 오려 낸다.
- * - 지우개·상자·스마트폰 같은 네모 물건은 구겨짐 없는 진짜 6면 직육면체(buildBoxMesh)로 복원한다.
- * - 카드용 투명 사진(texture)과 3D·블렌더용 테두리 번짐 없는 불투명 사진(meshTexture)을 따로 만든다.
- * 밖에서 쓰는 것: scanObject, addSideView, setScanShape 세 개.
+ * 웹캠 사진 한 장에서 사람·손은 빼고 물건만 오려 낸 뒤,
+ * 도형 끼워맞추기 없이 AI 3D 형상 복원(/api/recon3d, Stable Fast 3D)으로
+ * "물건 원래 모양·색깔 360도 그대로" 진짜 3D 메쉬(.glb)를 만든다.
+ * 밖에서 쓰는 것: scanObject, reconstructReal3D, addSideView 세 개.
  */
 
 import {
@@ -14,24 +13,13 @@ import {
   type HandLandmark,
   type Profile,
 } from '../core/silhouette';
-import { buildDepthMesh, estimateDepthTilt } from '../core/depthMesh';
-import {
-  buildBoxMesh,
-  detectOrientedBox,
-  inflateCutout,
-  isSymmetricCutout,
-  revolve,
-  type Mesh,
-  type OrientedBox,
-} from '../core/mesh';
+import { fromGLB } from '../core/glb';
+import { inflateCutout, isSymmetricCutout, revolve, type Mesh } from '../core/mesh';
 import type { ObjectSegmenter } from './segmenter';
-
-export type ScanShape = 'box' | 'depth' | 'inflate' | 'revolve';
 
 export interface ScanOptions {
   readonly hands?: readonly (readonly HandLandmark[])[];
   readonly face?: FaceRegion | null;
-  readonly shape?: ScanShape;
   readonly depth?: DepthMap | null;
   readonly backgroundDepth?: DepthMap | null;
   readonly segmenter?: ObjectSegmenter | null;
@@ -40,32 +28,43 @@ export interface ScanOptions {
 
 export interface ScanResult {
   readonly cutout: Cutout;
-  readonly obb: OrientedBox;
   /** 2D 카드에 띄우는 투명 배경 사진 (data URL) */
   readonly texture: string;
-  /** 3D 메쉬 표면에 입히는 불투명 경계 채움 사진 (data URL) — 구멍·검은 테두리를 막는다 */
+  /** 3D 메쉬 표면에 입히는 텍스처 (data URL) */
   readonly meshTexture: string;
-  /** meshTexture 의 PNG 알맹이 — .glb 안에 그대로 넣는다 */
+  /** 블렌더(.glb)에 넣을 텍스처 바이트 */
   readonly texturePng: Uint8Array;
+  readonly textureMime: string;
+  /** AI 3D 복원 서버에 보낼 512x512 정사각형 투명 배경 물건 PNG */
+  readonly reconPng: Uint8Array;
+  /** AI 가 복원한 원본 고품질 .glb (단일 모델 내보내기 시 손실 없이 그대로 내려준다) */
+  readonly rawGlb: ArrayBuffer | null;
+  readonly isAi3D: boolean;
   readonly mesh: Mesh;
-  readonly shape: ScanShape;
   readonly squareness: number;
-  /** AI 가 잰 깊이 맵 (있으면 'depth' 모드로 언제든 다시 그릴 수 있다) */
-  readonly depthMap: DepthMap | null;
-  /** 앞모습. 나중에 옆모습을 더할 때 쓴다 */
   readonly profile: Profile;
-  /** 옆모습. 있으면 모양을 바꿔도 두께를 유지한다 */
   readonly sideProfile: Profile | null;
-  /** 옆모습을 한 번 더 찍었는지 */
   readonly hasSide: boolean;
 }
 
-/** 세로로 긴 조각까지 살리려면 줄을 넉넉히 나눠야 한다 */
 const SEGMENTS = 64;
 
+function isSoftwareWebGL(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') ?? canvas.getContext('webgl');
+    if (!gl) return true;
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    if (!info) return false;
+    const name = String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL) ?? '');
+    return /swiftshader|llvmpipe|software|mesa offscreen/i.test(name);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * @param frame 물건을 들고 찍은 사진
- * @param background 물건을 놓기 전에 찍어 둔 사진 (AI 세그멘터가 있으면 null 이어도 동작)
+ * 1단계(즉시): 사람·손을 빼고 물건만 깔끔히 오려 내어 바로 홀로그램 공간에 띄울 수 있는 결과를 만든다.
  */
 export function scanObject(
   frame: ImageData,
@@ -93,29 +92,63 @@ export function scanObject(
       : null);
   if (!cutout) return null;
 
-  const obb = detectOrientedBox(cutout);
   const { squareness } = isSymmetricCutout(cutout);
-  const shape: ScanShape =
-    options.shape ?? (obb.isBox ? 'box' : depthMap ? 'depth' : 'inflate');
-  const { cardUrl, meshUrl } = renderTextures(frame, cutout);
+  const { cardUrl, meshUrl, reconPng } = renderTextures(frame, cutout);
 
   return {
     cutout,
-    obb,
     texture: cardUrl,
     meshTexture: meshUrl,
     texturePng: decodeDataUrl(meshUrl),
-    mesh: buildMesh(cutout, obb, shape, depthMap, null, squareness),
-    shape,
+    textureMime: 'image/png',
+    reconPng,
+    rawGlb: null,
+    isAi3D: false,
+    mesh: inflateCutout(cutout),
     squareness,
-    depthMap,
     profile: cutout.profile,
     sideProfile: null,
     hasSide: false,
   };
 }
 
-/** 같은 물건을 옆에서 한 번 더 찍어 앞뒤 두께를 살린다. */
+/**
+ * 2단계(~3초): 오려 낸 순수 물건 사진(reconPng)을 AI 3D 복원 엔진(Stable Fast 3D)에 보내
+ * 어떤 모양이든 찌그러짐·휘어짐 없는 진짜 360도 3D 메쉬와 UV 텍스처로 업그레이드한다.
+ */
+export async function reconstructReal3D(scan: ScanResult): Promise<ScanResult | null> {
+  if (isSoftwareWebGL() || scan.reconPng.byteLength < 64) return null;
+
+  try {
+    const body = new Uint8Array(scan.reconPng.byteLength);
+    body.set(scan.reconPng);
+    const res = await fetch('/api/recon3d', {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png' },
+      body,
+    });
+    if (!res.ok) return null;
+
+    const glbBuffer = await res.arrayBuffer();
+    const parsed = fromGLB(glbBuffer, { flipFront: true });
+    if (!parsed || parsed.mesh.positions.length === 0) return null;
+
+    return {
+      ...scan,
+      mesh: parsed.mesh,
+      meshTexture: parsed.textureDataUrl ?? scan.meshTexture,
+      texturePng: parsed.textureBytes ?? scan.texturePng,
+      textureMime: parsed.textureMime ?? scan.textureMime,
+      rawGlb: glbBuffer,
+      isAi3D: true,
+    };
+  } catch (err) {
+    console.warn('AI 3D 복원 서버 연결 실패 (기본 입체 메쉬 유지):', err);
+    return null;
+  }
+}
+
+/** 오프라인 등에서 같은 물건을 옆에서 한 번 더 찍어 두께를 맞출 때 쓴다. */
 export function addSideView(
   scan: ScanResult,
   frame: ImageData,
@@ -142,72 +175,24 @@ export function addSideView(
       : null);
   if (!side) return null;
 
-  // 직육면체 모드일 때는 옆모습 폭으로 직육면체 두께 비율을 실제 물건과 똑같이 맞춘다!
-  if (scan.shape === 'box') {
-    const frontW = Math.max(1, scan.cutout.box.x1 - scan.cutout.box.x0 + 1);
-    const sideW = Math.max(1, side.box.x1 - side.box.x0 + 1);
-    const ratio = Math.min(1.4, Math.max(0.15, sideW / frontW));
-    const tilt = estimateDepthTilt(scan.cutout, scan.depthMap);
-    return {
-      ...scan,
-      sideProfile: side.profile,
-      mesh: buildBoxMesh(scan.cutout, {
-        obb: scan.obb,
-        thicknessRatio: ratio,
-        tiltX: tilt.tiltX,
-        tiltY: tilt.tiltY,
-      }),
-      hasSide: true,
-    };
-  }
-
   return {
     ...scan,
-    shape: 'revolve',
     sideProfile: side.profile,
-    mesh: buildMesh(scan.cutout, scan.obb, 'revolve', scan.depthMap, side.profile, scan.squareness),
+    mesh: revolve(scan.cutout.profile, SEGMENTS, side.profile, scan.squareness),
+    rawGlb: null,
     hasSide: true,
   };
 }
 
-/** 이미 스캔한 물건의 3D 방식(직육면체 ↔ 깊이 3D ↔ 실루엣 입체 ↔ 원통 회전체)을 바꾼다. */
-export function setScanShape(scan: ScanResult, shape: ScanShape): ScanResult {
-  if (scan.shape === shape) return scan;
-  return {
-    ...scan,
-    shape,
-    mesh: buildMesh(scan.cutout, scan.obb, shape, scan.depthMap, scan.sideProfile, scan.squareness),
-  };
-}
-
-function buildMesh(
-  cutout: Cutout,
-  obb: OrientedBox,
-  shape: ScanShape,
-  depthMap: DepthMap | null,
-  side: Profile | null,
-  squareness: number,
-): Mesh {
-  if (shape === 'box') {
-    const tilt = estimateDepthTilt(cutout, depthMap);
-    return buildBoxMesh(cutout, { obb, tiltX: tilt.tiltX, tiltY: tilt.tiltY });
-  }
-  if (shape === 'depth' && depthMap) {
-    return buildDepthMesh(cutout, depthMap);
-  }
-  if (shape === 'revolve') {
-    return revolve(cutout.profile, SEGMENTS, side, squareness);
-  }
-  return inflateCutout(cutout);
-}
-
 /**
- * 1) 2D 카드용 투명 누끼 사진(cardUrl)과
- * 2) 3D·GLB용 불투명 경계 채움 사진(meshUrl) 두 장을 만든다.
- * 가장자리 1px 에 묻은 배경·모션 블러 색 대신 한 픽셀 안쪽 깨끗한 물건 본체 색에서 바깥으로 번지게 해
- * 직육면체 모서리나 옆면에 지저분한 줄무늬가 생기지 않는다.
+ * 1) 2D 카드용 투명 누끼 사진(cardUrl)
+ * 2) 로컬 폴백 3D용 불투명 경계 채움 사진(meshUrl)
+ * 3) AI 3D 복원용 가로·세로 비율 1:1 보존 512x512 정사각형 투명 PNG(reconPng)
  */
-function renderTextures(frame: ImageData, cutout: Cutout): { cardUrl: string; meshUrl: string } {
+function renderTextures(
+  frame: ImageData,
+  cutout: Cutout,
+): { cardUrl: string; meshUrl: string; reconPng: Uint8Array } {
   const { box, width, mask } = cutout;
   const w = box.x1 - box.x0 + 1;
   const h = box.y1 - box.y0 + 1;
@@ -215,7 +200,7 @@ function renderTextures(frame: ImageData, cutout: Cutout): { cardUrl: string; me
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return { cardUrl: '', meshUrl: '' };
+  if (!ctx) return { cardUrl: '', meshUrl: '', reconPng: new Uint8Array(0) };
 
   const card = ctx.createImageData(w, h);
   const inside = new Uint8Array(w * h);
@@ -237,7 +222,27 @@ function renderTextures(frame: ImageData, cutout: Cutout): { cardUrl: string; me
   ctx.putImageData(card, 0, 0);
   const cardUrl = canvas.toDataURL('image/png');
 
-  // 안쪽 1px 코어 픽셀(상하좌우 모두 물건 안쪽)을 시드로 삼으면 경계 배경색 오염이 싹 사라진다
+  // 정사각형 512x512 투명 캔버스 한가운데에 원본 비율 왜곡 0% 로 배치해 AI 3D 비율이 절대 찌그러지지 않게 한다
+  const sqCanvas = document.createElement('canvas');
+  const SQ = 512;
+  sqCanvas.width = SQ;
+  sqCanvas.height = SQ;
+  const sqCtx = sqCanvas.getContext('2d');
+  let reconPng: Uint8Array = new Uint8Array(0);
+  if (sqCtx) {
+    sqCtx.clearRect(0, 0, SQ, SQ);
+    const fit = (SQ * 0.78) / Math.max(w, h, 1);
+    const dw = Math.max(1, Math.round(w * fit));
+    const dh = Math.max(1, Math.round(h * fit));
+    const dx = Math.round((SQ - dw) / 2);
+    const dy = Math.round((SQ - dh) / 2);
+    sqCtx.imageSmoothingEnabled = true;
+    sqCtx.imageSmoothingQuality = 'high';
+    sqCtx.drawImage(canvas, 0, 0, w, h, dx, dy, dw, dh);
+    reconPng = decodeDataUrl(sqCanvas.toDataURL('image/png'));
+  }
+
+  // 로컬 폴백용 경계 색 채움 텍스처
   const core = new Uint8Array(w * h);
   let coreCount = 0;
   for (let y = 1; y < h - 1; y++) {
@@ -304,7 +309,7 @@ function renderTextures(frame: ImageData, cutout: Cutout): { cardUrl: string; me
 
   ctx.putImageData(meshImg, 0, 0);
   const meshUrl = canvas.toDataURL('image/png');
-  return { cardUrl, meshUrl };
+  return { cardUrl, meshUrl, reconPng };
 }
 
 /** data:image/png;base64,... 를 파일 알맹이로 되돌린다 */

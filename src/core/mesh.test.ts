@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildBoxMesh,
+  buildRodMesh,
   detectOrientedBox,
   inflateCutout,
   isSymmetricCutout,
@@ -239,5 +240,73 @@ describe('inflateCutout & symmetry', () => {
     );
     expect(disc).not.toBeNull();
     if (disc) expect(detectOrientedBox(disc).isBox).toBe(false);
+  });
+
+  it('연필·볼펜처럼 길쭉한 일자 물건은 손가락에 옆이 살짝 파여도 휘지 않는 100% 직선 기둥(isRod)으로 복원한다', () => {
+    const w = 100;
+    const h = 100;
+    const bgData = new Uint8ClampedArray(w * h * 4);
+    const frData = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      bgData[i * 4 + 3] = 255;
+      frData[i * 4 + 3] = 255;
+    }
+    // 24도 기울어진 연필 (반길이 36, 반폭 4.5) + 한가운데 옆구리가 손가락에 2px 파인 상황
+    const rad = (24 * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const dx = x - 50;
+        const dy = y - 50;
+        const u = dx * c + dy * s;
+        const v = -dx * s + dy * c;
+        const notch = Math.abs(v) <= 6 && u > 2.2; // 손가락에 파인 자국
+        if (Math.abs(v) <= 36 && Math.abs(u) <= 4.5 && !notch) {
+          const p = (y * w + x) * 4;
+          frData[p] = 240;
+          frData[p + 1] = 195;
+          frData[p + 2] = 35;
+        }
+      }
+    }
+    const pencil = extractObject(
+      { data: frData, width: w, height: h },
+      { data: bgData, width: w, height: h },
+      { rows: 32 },
+    );
+    expect(pencil).not.toBeNull();
+    if (!pencil) return;
+
+    const obb = detectOrientedBox(pencil);
+    expect(obb.isRod).toBe(true);
+
+    const segs = 20;
+    const rows = 21;
+    const rod = buildRodMesh(pencil, { obb, segments: segs, rows });
+    expect(rod.positions.length).toBeGreaterThan(0);
+
+    // 첫 줄(r=0) 중심과 마지막 줄(r=rows-1) 중심을 잇는 직선에서 모든 중간 줄 중심이 벗어나지 않아야 한다 (휨 = 0!)
+    const rowCenter = (r: number): [number, number, number] => {
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (let k = 0; k < segs; k++) {
+        const idx = (r * segs + k) * 3;
+        sx += rod.positions[idx] ?? 0;
+        sy += rod.positions[idx + 1] ?? 0;
+        sz += rod.positions[idx + 2] ?? 0;
+      }
+      return [sx / segs, sy / segs, sz / segs];
+    };
+    const p0 = rowCenter(0);
+    const p1 = rowCenter(rows - 1);
+    for (let r = 1; r < rows - 1; r++) {
+      const frac = r / (rows - 1);
+      const cNow = rowCenter(r);
+      expect(cNow[0]).toBeCloseTo(p0[0] + (p1[0] - p0[0]) * frac, 4);
+      expect(cNow[1]).toBeCloseTo(p0[1] + (p1[1] - p0[1]) * frac, 4);
+      expect(cNow[2]).toBeCloseTo(p0[2] + (p1[2] - p0[2]) * frac, 4);
+    }
   });
 });

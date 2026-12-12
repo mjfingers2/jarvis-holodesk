@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { toGLB } from './glb';
-import { revolve } from './mesh';
+import { fromGLB, toGLB } from './glb';
+import { meshBounds, revolve } from './mesh';
 import type { Profile } from './silhouette';
 
 const profile: Profile = {
@@ -55,5 +55,24 @@ describe('toGLB', () => {
       indices: new Uint32Array(0),
     };
     expect(toGLB(empty, 'empty').byteLength % 4).toBe(0);
+  });
+
+  it('fromGLB 는 GLB 파일에서 3D 메쉬와 내장 텍스처를 꺼내고 바닥을 y=0 에 맞춘다', () => {
+    const mesh = revolve(profile, 16);
+    const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+    const glb = toGLB(mesh, 'cup', [0.5, 0.5, 0.5], { png: fakeJpeg, mimeType: 'image/jpeg' });
+    const parsed = fromGLB(glb, { flipFront: true });
+
+    expect(parsed).not.toBeNull();
+    if (!parsed) return;
+    expect(parsed.mesh.positions.length).toBe(mesh.positions.length);
+    expect(parsed.mesh.indices.length).toBe(mesh.indices.length);
+    expect(parsed.mesh.uvs.length).toBe(mesh.uvs.length);
+    expect(parsed.textureMime).toBe('image/jpeg');
+    expect(parsed.textureBytes).toEqual(fakeJpeg);
+    expect(parsed.textureDataUrl?.startsWith('data:image/jpeg;base64,')).toBe(true);
+
+    const bounds = meshBounds(parsed.mesh);
+    expect(bounds.min[1]).toBeCloseTo(0, 5);
   });
 });

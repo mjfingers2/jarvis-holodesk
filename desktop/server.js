@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import ttsHandler from '../api/tts.mjs';
+import recon3dHandler from '../api/recon3d.mjs';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -14,6 +15,7 @@ const TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.wasm': 'application/wasm',
   '.task': 'application/octet-stream',
+  '.tflite': 'application/octet-stream',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.zip': 'application/zip',
@@ -37,6 +39,10 @@ export function serveFolder(root) {
 async function send(root, req, res) {
   if ((req.url ?? '').startsWith('/api/tts')) {
     await ttsHandler(req, res);
+    return;
+  }
+  if ((req.url ?? '').startsWith('/api/recon3d')) {
+    await recon3dHandler(req, res);
     return;
   }
   const path = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/');

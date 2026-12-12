@@ -13,8 +13,6 @@ export interface ScanPreview {
   readonly box: { readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number } | null;
   /** 실시간으로 오려진 물건 마스크 (손·얼굴이 빠졌는지 바로 눈으로 확인) */
   readonly mask?: { readonly data: Uint8Array; readonly width: number; readonly height: number } | null;
-  /** 직육면체 물건으로 인식되었는지 */
-  readonly isBox?: boolean;
   /** 사용자가 클릭해 고정한 조준점 (0~1) */
   readonly aim?: { readonly x: number; readonly y: number } | null;
 }
@@ -387,8 +385,8 @@ function drawScanPreview(ctx: CanvasRenderingContext2D, preview: ScanPreview, w:
     ctx.fillStyle = '#7bffb8';
     ctx.shadowBlur = 0;
     ctx.textBaseline = 'bottom';
-    const labelX = Math.min(w - 72, Math.max(72, x + bw / 2));
-    ctx.fillText(preview.isBox ? '직육면체 인식됨' : '물건 인식됨', labelX, Math.max(22, y - 6));
+    const labelX = Math.min(w - 64, Math.max(64, x + bw / 2));
+    ctx.fillText('물건 인식됨', labelX, Math.max(22, y - 6));
   } else {
     ctx.fillStyle = '#ff9c7a';
     ctx.textBaseline = 'top';

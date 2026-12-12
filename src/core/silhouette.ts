@@ -954,9 +954,54 @@ function toProfile(
   if (smoothProfile && rows >= 5) {
     smoothRows(radii);
     smoothRows(centers);
+    straightenNearlyLinearCenters(centers, radii);
   }
 
   return { radii, centers, aspect: boxHeight / boxWidth };
+}
+
+/**
+ * 원래 곧은 물건(연필·병·컵 등)인데 손가락 가림이나 테두리 노이즈 때문에 중심선(centers)이
+ * 살짝 구불거릴 때, 직선 적합 오차가 작으면 반듯한 일직선 중심축으로 펴 준다.
+ */
+function straightenNearlyLinearCenters(centers: Float32Array, radii: Float32Array): void {
+  const n = centers.length;
+  let cnt = 0;
+  let sumT = 0;
+  let sumC = 0;
+  for (let i = 0; i < n; i++) {
+    if ((radii[i] ?? 0) <= 0) continue;
+    const t = i / (n - 1) - 0.5;
+    sumT += t;
+    sumC += centers[i] ?? 0;
+    cnt++;
+  }
+  if (cnt < 5) return;
+  const meanT = sumT / cnt;
+  const meanC = sumC / cnt;
+  let stt = 0;
+  let stc = 0;
+  for (let i = 0; i < n; i++) {
+    if ((radii[i] ?? 0) <= 0) continue;
+    const dt = i / (n - 1) - 0.5 - meanT;
+    stt += dt * dt;
+    stc += dt * ((centers[i] ?? 0) - meanC);
+  }
+  if (stt < 1e-6) return;
+  const slope = stc / stt;
+  const errs: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if ((radii[i] ?? 0) <= 0) continue;
+    const fit = meanC + slope * (i / (n - 1) - 0.5 - meanT);
+    errs.push(Math.abs((centers[i] ?? 0) - fit));
+  }
+  errs.sort((a, b) => a - b);
+  const p75 = errs[Math.floor(errs.length * 0.75)] ?? 1;
+  if (p75 <= 0.055) {
+    for (let i = 0; i < n; i++) {
+      centers[i] = meanC + slope * (i / (n - 1) - 0.5 - meanT);
+    }
+  }
 }
 
 /** 손가락 마디들이 놓인 자리의 깊이 중앙값(0~1)을 구한다 */
