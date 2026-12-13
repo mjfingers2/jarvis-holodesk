@@ -12,6 +12,8 @@ interface Bridge {
   openApp(app: string): Promise<boolean>;
   call(number: string, video: boolean): Promise<boolean>;
   openUrl(url: string): Promise<boolean>;
+  setOverlay?(on: boolean): void;
+  setPassthrough?(on: boolean): void;
   onWake(handler: (said: string) => void): void;
   onHeard(handler: (said: string) => void): void;
 }
@@ -22,6 +24,16 @@ function bridge(): Bridge | null {
 
 export function isDesktop(): boolean {
   return bridge() !== null;
+}
+
+/** 맥 앱에서 원래 내 화면 위로 모서리 HUD 만 띄울지(true), 전체 작업 창으로 쓸지(false) 바꾼다. */
+export function setDesktopOverlay(on: boolean): void {
+  bridge()?.setOverlay?.(on);
+}
+
+/** 맥 앱 투명 대기 화면에서 가운데 빈 곳의 마우스 클릭을 원래 화면으로 통과시킨다. */
+export function setDesktopPassthrough(on: boolean): void {
+  bridge()?.setPassthrough?.(on);
 }
 
 /**

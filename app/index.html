@@ -2,7 +2,7 @@
 <html lang="ko">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>J.A.R.V.I.S. 홀로데스크</title>
     <meta name="description" content="웹캠으로 손을 추적하고, 물건을 스캔해 3D로 만들고, 둘을 합쳐 신제품을 만드는 홀로데스크." />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%235fe3ff' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%235fe3ff'/%3E%3C/svg%3E" />
@@ -41,27 +41,55 @@
         <p class="tiny" id="bootNote">카메라와 마이크를 씁니다. 사진·소리는 어디에도 보내지 않고 이 기기 안에서만 씁니다.</p>
       </div>
 
-      <!-- 큰 화면이 걷히고 나면 이것만 방 위에 떠다닌다 -->
+      <!-- 큰 화면이 걷히면 가운데 원래 화면은 비워 두고 양옆·위아래 파란 테두리와 네 모서리 파란 글자만 남는다 -->
       <div id="standby" class="hushed" hidden>
-        <div id="standbyMark">
-          <div class="ring mini">
-            <span class="ring-a"></span><span class="ring-b"></span><span class="core"></span>
+        <div class="edge-frame" aria-hidden="true">
+          <span class="edge-bar top"></span>
+          <span class="edge-bar bottom"></span>
+          <span class="edge-bar left"></span>
+          <span class="edge-bar right"></span>
+        </div>
+
+        <div class="edge-voice" data-hit>
+          <div id="standbyMark">
+            <div class="ring mini">
+              <span class="ring-a"></span><span class="ring-b"></span><span class="core"></span>
+            </div>
+            <span class="tag">J.A.R.V.I.S.</span>
           </div>
-          <span class="tag">J.A.R.V.I.S.</span>
+          <p id="standbyLine">무엇을 도와드릴까요?</p>
         </div>
-        <p id="standbyLine">무엇을 도와드릴까요?</p>
-        <form id="standbyForm" autocomplete="off">
-          <input id="standbySay" type="text" placeholder="“자비스” 하고 부르거나 박수 두 번, 아니면 여기에 적으세요" />
-          <button type="submit">보내기</button>
-        </form>
-        <div class="chips">
-          <button type="button" data-cmd="홀로데스크 열어">홀로데스크 열어</button>
-          <button type="button" data-cmd="지금 몇 시야">지금 몇 시야</button>
-          <button type="button" data-cmd="오늘 며칠이야">오늘 며칠이야</button>
-          <button type="button" data-cmd="계산기 켜줘">계산기 켜줘</button>
-          <button type="button" data-cmd="뭐 할 수 있어">뭐 할 수 있어</button>
-        </div>
-        <p id="standbyHeard" class="heard"></p>
+
+        <aside class="corner tl" aria-label="좌상단 상태">
+          <pre id="cornerTL" class="corner-readout"></pre>
+        </aside>
+
+        <aside class="corner tr" aria-label="우상단 상태">
+          <pre id="cornerTR" class="corner-readout"></pre>
+        </aside>
+
+        <pre id="railL" class="edge-rail left" aria-hidden="true"></pre>
+        <pre id="railR" class="edge-rail right" aria-hidden="true"></pre>
+
+        <aside class="corner bl" data-hit aria-label="좌하단 음성 채널">
+          <pre id="cornerBL" class="corner-readout"></pre>
+          <p id="standbyHeard" class="heard"></p>
+        </aside>
+
+        <aside class="corner br" data-hit aria-label="우하단 명령창">
+          <pre id="cornerBR" class="corner-readout"></pre>
+          <div class="chips">
+            <button type="button" data-cmd="홀로데스크 열어">홀로데스크 열어</button>
+            <button type="button" data-cmd="지금 몇 시야">지금 몇 시야</button>
+            <button type="button" data-cmd="오늘 며칠이야">오늘 며칠이야</button>
+            <button type="button" data-cmd="계산기 켜줘">계산기 켜줘</button>
+            <button type="button" data-cmd="뭐 할 수 있어">뭐 할 수 있어</button>
+          </div>
+          <form id="standbyForm" autocomplete="off">
+            <input id="standbySay" type="text" placeholder="“자비스” 또는 박수 두 번 · 명령 입력" />
+            <button type="submit">보내기</button>
+          </form>
+        </aside>
       </div>
     </section>
 

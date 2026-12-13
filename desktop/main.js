@@ -1,6 +1,6 @@
 // 맥 앱 껍데기. 안에 든 화면은 웹 버전과 똑같은 dist/app/ 이다.
 // 늘 귀를 열어 두고 "자비스" 가 들리면 창을 앞으로 데려온다.
-import { app, BrowserWindow, Menu, Tray, nativeImage, shell, systemPreferences, ipcMain } from 'electron';
+import { app, BrowserWindow, Menu, Tray, nativeImage, screen, shell, systemPreferences, ipcMain } from 'electron';
 import { spawn, execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -40,6 +40,16 @@ ipcMain.handle('jarvis:openUrl', async (_event, url) => {
 ipcMain.handle('jarvis:call', (_event, number, video) =>
   runCommand('open', [video ? `facetime://${number}` : `facetime-audio://${number}`]),
 );
+ipcMain.on('jarvis:setOverlay', (_event, on) => {
+  if (!window) return;
+  const overlay = Boolean(on);
+  window.setAlwaysOnTop(overlay, overlay ? 'floating' : 'normal');
+  if (!overlay) window.setIgnoreMouseEvents(false);
+});
+ipcMain.on('jarvis:setPassthrough', (_event, on) => {
+  if (!window) return;
+  window.setIgnoreMouseEvents(Boolean(on), { forward: true });
+});
 
 /* ───────── 늘 듣기 ───────── */
 
@@ -190,20 +200,32 @@ async function askForMedia() {
 }
 
 async function createWindow() {
+  const area = screen.getPrimaryDisplay().workArea;
   window = new BrowserWindow({
-    width: 1440,
-    height: 920,
+    x: area.x,
+    y: area.y,
+    width: area.width,
+    height: area.height,
     minWidth: 900,
     minHeight: 620,
-    backgroundColor: '#04070c',
+    transparent: true,
+    frame: false,
+    hasShadow: false,
+    backgroundColor: '#00000000',
     title: 'J.A.R.V.I.S. 홀로데스크',
-    titleBarStyle: 'hiddenInset',
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
       preload: join(here, 'preload.js'),
     },
   });
+
+  const syncBounds = () => {
+    if (!window) return;
+    const next = screen.getPrimaryDisplay().workArea;
+    window.setBounds(next);
+  };
+  screen.on('display-metrics-changed', syncBounds);
 
   const allowed = new Set(['media', 'audioCapture', 'videoCapture', 'display-capture']);
   window.webContents.session.setPermissionRequestHandler((_c, permission, done) => {

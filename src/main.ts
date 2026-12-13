@@ -32,6 +32,7 @@ import { measure, type Size } from './core/measure';
 import { measureBody, MATERIALS, type Body } from './core/volume';
 import { measureMotion, sampleHand, type HandSample, type Motion } from './core/telemetry';
 import { hearClap, hushClaps, noClaps, type ClapState } from './core/clap';
+import { buildCornerHud } from './core/cornerHud';
 import { pickSharpestFrame, readLight, type Light } from './core/imagestats';
 import { extractObject, type DepthMap } from './core/silhouette';
 import { createSmoother, smoothFace, smoothHands } from './core/smooth';
@@ -48,7 +49,14 @@ import { grabScreen } from './vision/screen';
 import { createMicMeter, type MicMeter } from './vision/mic';
 import { loadWeather, type Weather } from './weather';
 import { askJarvis, hasKey, setKey } from './ask';
-import { isDesktop, onDesktopVoice, runJob, saveContacts } from './desktopBridge';
+import {
+  isDesktop,
+  onDesktopVoice,
+  runJob,
+  saveContacts,
+  setDesktopOverlay,
+  setDesktopPassthrough,
+} from './desktopBridge';
 import { createStage, type Stage, type ViewMode, type ViewOptions } from './render/stage';
 import type { GearView } from './render/gearLayer';
 import { drawHud, type ScanPreview } from './ui/hud';
@@ -87,6 +95,12 @@ const standbyLine = el('standbyLine');
 const standbyForm = el<HTMLFormElement>('standbyForm');
 const standbySay = el<HTMLInputElement>('standbySay');
 const standbyHeard = el('standbyHeard');
+const cornerTL = el('cornerTL');
+const cornerTR = el('cornerTR');
+const cornerBL = el('cornerBL');
+const cornerBR = el('cornerBR');
+const railL = el('railL');
+const railR = el('railR');
 const hud = el('hud');
 const statusLabel = el('status');
 const clock = el('clock');
@@ -124,6 +138,11 @@ let roomCam: Camera | null = null;
 /** 박수 소리를 세는 중인 상태 */
 let clapState: ClapState = noClaps();
 let clapTimer = 0;
+let wokeAt = 0;
+let cornerTimer = 0;
+let identityTimer = 0;
+let hideStageTimer = 0;
+let passthroughOn: boolean | null = null;
 let camera: Camera | null = null;
 let hands: HandReader | null = null;
 let faces: FaceReader | null = null;
@@ -248,24 +267,31 @@ async function runBoot(): Promise<void> {
   voice.warmup?.([opening, replyFor('wake'), replyFor('open'), replyFor('scan')]);
   for (const line of BOOT_LINES) {
     bootLine.textContent = line;
-    await wait(420);
+    await wait(160);
   }
   await wakeUp(opening);
 }
 
 /**
  * 자비스를 깨운다. 홀로데스크는 아직 안 연다 —
- * "홀로데스크 열어" 라고 해야 그때 작업대가 뜬다.
+ * 처음 큰 화면이 잠깐 보였다가 삭 걷히며 원래 화면 + 네 모서리 파란 글자 대기 모드로 간다.
  */
 async function wakeUp(opening: string): Promise<void> {
   awake = true;
+  wokeAt = performance.now();
   bootStart.hidden = true;
   bootNote.hidden = true;
   bootLine.textContent = '대기 중 · 듣고 있습니다';
   startEars();
   startClapEars();
-  // 뒤에 방부터 깔아 두고, 그 위로 큰 화면이 걷히게 한다.
-  await showRoom();
+  startCornerTicker();
+  if (!weather) {
+    void loadWeather().then((report) => {
+      weather = report;
+    });
+  }
+  // 맥 앱은 투명 창 뒤로 원래 내 화면이 그대로 비치므로 웹캠 배경을 덮지 않는다.
+  if (!isDesktop()) await showRoom();
   playSweep();
   dismissIdentity();
   speak(opening);
@@ -292,32 +318,101 @@ async function showRoom(): Promise<void> {
   room.classList.add('on');
 }
 
-/** 큰 J.A.R.V.I.S. 화면을 삭 걷어 내고, 떠다니는 UI 만 남긴다. */
+/** 큰 J.A.R.V.I.S. 화면을 사방 모서리로 삭 걷어 내고, 가운데 원래 화면을 비운다. */
 function dismissIdentity(): void {
+  window.clearTimeout(identityTimer);
+  window.clearTimeout(hideStageTimer);
+  boot.classList.remove('calling');
   boot.classList.add('clear');
+  renderCornerHud();
   standby.hidden = false;
   void standby.offsetWidth; // 숨겨 둔 것을 다시 띄울 때 전환이 돌게 한 번 읽어 준다
   standby.classList.remove('hushed');
   bootStage.classList.remove('in');
   bootStage.classList.add('away');
-  window.setTimeout(() => {
+  syncDesktopSurface();
+  hideStageTimer = window.setTimeout(() => {
     bootStage.hidden = true;
     bootStage.classList.remove('away');
-  }, 560);
+    syncDesktopSurface();
+  }, 480);
 }
 
 /**
- * 이름을 부를 때마다: 큰 화면이 한 번 떠올랐다가 다시 삭 걷힌다.
- * 걷히고 나면 방을 배경으로 UI 만 떠 있다.
+ * 이름을 부를 때마다: 큰 J.A.R.V.I.S. 호출 화면이 딱 떠올랐다가
+ * 잠시 뒤 양옆·위아래·네 모서리 파란 글자로 삭 걷히며 원래 화면이 드러난다.
  */
 function flashIdentity(): void {
-  if (!bootStage.hidden) return;
+  window.clearTimeout(identityTimer);
+  window.clearTimeout(hideStageTimer);
+  boot.classList.remove('clear');
+  boot.classList.add('calling');
+  bootLine.textContent = 'J.A.R.V.I.S. · 호출 응답';
   standby.classList.add('hushed');
   bootStage.hidden = false;
   bootStage.classList.remove('away');
   void bootStage.offsetWidth; // 애니메이션을 처음부터 다시 돌리려면 한 번 읽어야 한다
   bootStage.classList.add('in');
-  window.setTimeout(dismissIdentity, 900);
+  syncDesktopSurface();
+  identityTimer = window.setTimeout(dismissIdentity, 920);
+}
+
+/** 네 모서리와 양옆 가장자리의 파란 계기판 글자를 실시간으로 갱신한다. */
+function renderCornerHud(): void {
+  const now = new Date();
+  const data = buildCornerHud({
+    uptimeMs: wokeAt > 0 ? performance.now() - wokeAt : 0,
+    clockText: now.toLocaleTimeString('ko-KR', { hour12: false }),
+    dateText: now.toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' }),
+    soundLevel: mic?.level() ?? 0,
+    scansCount: scans.length,
+    wearingCount: worn.size,
+    weatherLabel: weather?.label ?? null,
+    width: window.innerWidth,
+    height: window.innerHeight,
+    desktop: isDesktop(),
+  });
+  cornerTL.textContent = data.topLeft.join('\n');
+  cornerTR.textContent = data.topRight.join('\n');
+  cornerBL.textContent = data.bottomLeft.join('\n');
+  cornerBR.textContent = data.bottomRight.join('\n');
+  railL.textContent = data.leftRail.join('\n');
+  railR.textContent = data.rightRail.join('\n');
+}
+
+function startCornerTicker(): void {
+  if (cornerTimer !== 0) return;
+  renderCornerHud();
+  cornerTimer = window.setInterval(() => {
+    if (awake && hud.hidden) renderCornerHud();
+  }, 90);
+}
+
+/**
+ * 대기 모드일 때는 가운데 배경을 투명하게 비워 원래 화면이 보이게 하고,
+ * 맥 앱에서는 가운데 빈 영역의 마우스 클릭도 원래 내 창으로 통과시킨다.
+ */
+function syncDesktopSurface(overHit = false): void {
+  const hudHidden = Boolean(hud.hidden);
+  const clear = awake && hudHidden && boot.classList.contains('clear');
+  document.documentElement.classList.toggle('standby-clear', clear);
+  if (!isDesktop()) return;
+  setDesktopOverlay(awake && hudHidden);
+  const wantPassthrough =
+    clear && Boolean(bootStage.hidden) && !overHit && document.activeElement !== standbySay;
+  if (passthroughOn !== wantPassthrough) {
+    passthroughOn = wantPassthrough;
+    setDesktopPassthrough(wantPassthrough);
+  }
+}
+
+if (isDesktop()) {
+  window.addEventListener('mousemove', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    syncDesktopSurface(Boolean(target?.closest('[data-hit]')));
+  });
+  standbySay.addEventListener('focus', () => syncDesktopSurface(true));
+  standbySay.addEventListener('blur', () => syncDesktopSurface(false));
 }
 
 /** 귀를 연다. 기기에 맞는 음성 인식을 골라 쓰고, 한 번 열면 계속 듣는다. */
@@ -385,10 +480,15 @@ function wait(ms: number): Promise<void> {
 
 /** @param openingLine 열면서 할 한마디. '' 면 아무 말도 안 한다. */
 async function openHolodesk(openingLine?: string): Promise<void> {
+  window.clearTimeout(identityTimer);
+  window.clearTimeout(hideStageTimer);
+  bootStage.hidden = true;
+  bootStage.classList.remove('in', 'away');
   playSweep();
   boot.classList.add('gone');
   standby.hidden = true;
   hud.hidden = false;
+  syncDesktopSurface();
   statusLabel.textContent = 'HOLODESK · BOOTING';
 
   try {
@@ -463,7 +563,7 @@ function closeHolodesk(): void {
   stage?.dispose();
   // 귀도 방 화면도 그대로 둔다. 작업대만 닫고 자비스는 계속 대기한다.
   camera = null;
-  if (roomCam) {
+  if (roomCam && !isDesktop()) {
     room.hidden = false;
     roomTint.hidden = false;
     void room.play().catch(() => undefined);
@@ -477,9 +577,13 @@ function closeHolodesk(): void {
   statusLabel.textContent = 'HOLODESK · OFFLINE';
   statusLabel.classList.add('off');
   hud.hidden = true;
-  boot.classList.remove('gone');
+  boot.classList.remove('gone', 'calling');
+  boot.classList.add('clear');
+  renderCornerHud();
   standby.hidden = false;
+  standby.classList.remove('hushed');
   bootLine.textContent = '대기 중 · 듣고 있습니다';
+  syncDesktopSurface();
   say('close');
 }
 
@@ -975,6 +1079,8 @@ window.addEventListener('pagehide', () => {
   roomCam = null;
   window.clearInterval(clapTimer);
   clapTimer = 0;
+  window.clearInterval(cornerTimer);
+  cornerTimer = 0;
   mic?.close();
   mic = null;
 });
