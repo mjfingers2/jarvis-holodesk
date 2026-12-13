@@ -41,8 +41,20 @@ interface Rule {
  * - 사진이 스캔보다 앞 ("사진 찍어" 가 스캔으로 가지 않게)
  */
 const RULES: readonly Rule[] = [
-  { intent: 'close', all: [['홀로데스크', 'holodesk', '데스크'], ['꺼', '끄', '닫', '종료', 'off', 'close']] },
-  { intent: 'open', all: [['홀로데스크', 'holodesk', '데스크'], ['열', '켜', '실행', 'on', 'open']] },
+  {
+    intent: 'close',
+    all: [
+      ['홀로데스크', '홀로데스', '홀로드스', 'holodesk', '데스크'],
+      ['꺼', '끄', '닫', '종료', 'off', 'close'],
+    ],
+  },
+  {
+    intent: 'open',
+    all: [
+      ['홀로데스크', '홀로데스', '홀로드스', 'holodesk', '데스크'],
+      ['열', '켜', '실행', '띄워', 'on', 'open'],
+    ],
+  },
   { intent: 'snapshot', all: [['사진', '캡처', '캡쳐', '스크린샷', 'snapshot', 'capture']] },
   { intent: 'sidescan', all: [['옆면', '옆모습', '옆에서', '두께', 'side']] },
   { intent: 'scan', all: [['스캔', '스켄', '찍어', '찍자', 'scan']] },
@@ -61,7 +73,7 @@ const RULES: readonly Rule[] = [
   { intent: 'clear', all: [['지워', '비워', '초기화', '다시해', 'clear']] },
   { intent: 'hide', all: [['숨어', '숨겨', '가려', '뒤로가', '비켜']] },
   { intent: 'quit', all: [['꺼줘', '꺼라', '끄자', '꺼져', '종료', '끝내', '그만', '닫아', '나가', '잘자', '굿나잇', 'quit', 'exit']] },
-  { intent: 'wake', all: [['자비스', '쟈비스', 'jarvis', '자비쓰']] },
+  { intent: 'wake', all: [['자비스', '쟈비스', 'jarvis', '자비쓰', '저비스', '차비스']] },
 ];
 
 const REPLIES: Record<Intent, string> = {

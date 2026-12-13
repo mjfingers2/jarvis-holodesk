@@ -69,4 +69,12 @@ describe('hearClap', () => {
     const hushed = hushClaps(noClaps(), 0, 5000);
     expect(play([...room(20), ...CLAP, ...room(19), ...CLAP, ...room(10)], hushed)).toEqual([]);
   });
+
+  it('방 울림(잔향) 때문에 첫 박수 뒤 바닥까지 완전히 안 가라앉아도 두 번째 박수를 잡아낸다', () => {
+    // 기준선 42 인 방에서 첫 박수(80) 뒤 잔향(58~62)이 남아 바닥(42+7=49)까지 안 내려온 채 두 번째 박수(81)가 온다
+    const reverbRoom = Array.from({ length: 25 }, () => 42);
+    const echoTail = [72, 64, 60, 59, 58, 58, 57, 57, 56, 56, 55, 55];
+    const hits = play([...reverbRoom, 80, ...echoTail, 81, 68, 55, ...reverbRoom]);
+    expect(hits.length).toBe(1);
+  });
 });

@@ -1,13 +1,13 @@
-// 맥 자체 음성 인식으로 한국어를 계속 듣고, 알아들은 말을 한 줄씩 내보낸다.
-// 크롬 밖(일렉트론)에서는 웹 음성 인식이 안 돼서 이 작은 프로그램이 대신 듣는다.
-// 내보내는 형식: {"text":"...","final":true}
+// 맥 자체 마이크·음성 인식으로 한국어와 박수 두 번을 계속 듣고, 한 줄씩 내보낸다.
+// - 박수 두 번: 생 마이크 파형에서 즉시 {"clap":true} 내보냄
+// - 음성 인식: Apple SFSpeechRecognizer 가 승인되면 그것을 쓰고,
+//   권한이 미결(notDetermined)이거나 막혀 있으면 말소리 구간만 16kHz PCM 으로 잘라
+//   {"pcm16k":"<base64>"} 로 내보내 Electron 의 로컬 Whisper 가 알아듣게 한다.
 import AVFoundation
 import Foundation
 import Speech
 
-/// 한 번의 인식 세션이 너무 길면 애플이 끊으므로, 조용할 때 주기적으로 새로 시작한다.
 let sessionSeconds = 50.0
-/// 말을 멈추고 이 시간(초) 동안 새 글자가 없으면 한 문장이 끝난 것으로 보고 바로 전달한다.
 let silenceCommitSeconds = 0.95
 
 let engine = AVAudioEngine()
@@ -18,12 +18,197 @@ var lastPartial = ""
 var committedText = ""
 var silenceTimer: Timer?
 var sessionStartedAt = Date()
+var speechArmed = false
+
+// ───────── 생 마이크 파형 기반 박수 두 번 감지 ─────────
+var clapFloor: Double? = nil
+var clapUp = false
+var clapPeak = 0.0
+var clapValley: Double? = nil
+var clapFirstAt: TimeInterval? = nil
+var clapMuteUntil: TimeInterval = 0
+
+// ───────── 로컬 Whisper 폴백용 말소리 구간 검출기 (16kHz 모노) ─────────
+let targetRate = 16000.0
+/// 말 시작 직전 첫 음절("자-")이 잘리지 않게 0.28초 분량을 늘 쥐고 있는 고리 버퍼
+let preRollLimit = 4500
+/// 최소 말 길이 (약 0.25초 — 박수 한 번 0.03초는 여기에 안 걸린다)
+let minVoiceFrames = 4000
+/// 최대 한 문장 길이 (8초)
+let maxUtteranceFrames = 16000 * 8
+/// 말 끝난 뒤 이만큼(약 0.62초 = 10000 샘플) 조용하면 문장을 끊어 보낸다
+let silenceHangFrames = 10000
+
+var preRoll: [Int16] = []
+var utterance: [Int16] = []
+var vadActive = false
+var vadVoiceFrames = 0
+var vadSilenceFrames = 0
+var vadFloor = 0.006
 
 func emit(_ object: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: object),
           let line = String(data: data, encoding: .utf8) else { return }
     print(line)
     fflush(stdout)
+}
+
+func feedVad16k(_ buffer: AVAudioPCMBuffer, sampleRate: Double) {
+    // Apple SFSpeechRecognizer 가 이미 켜져 있으면 중복으로 녹음 조각을 보내지 않는다.
+    if speechArmed { return }
+    guard let channel = buffer.floatChannelData?[0] else { return }
+    let count = Int(buffer.frameLength)
+    if count == 0 || sampleRate <= 0 { return }
+
+    // 16kHz 로 선형 리샘플링하면서 에너지(RMS)를 잰다.
+    let step = sampleRate / targetRate
+    let outCount = max(1, Int(Double(count) / step))
+    var chunk = [Int16](repeating: 0, count: outCount)
+    var sumSq = 0.0
+    for i in 0..<outCount {
+        let pos = Double(i) * step
+        let idx = min(count - 1, Int(pos))
+        let s = max(-1.0, min(1.0, Double(channel[idx])))
+        sumSq += s * s
+        chunk[i] = Int16(s * 32767.0)
+    }
+    let rms = sqrt(sumSq / Double(outCount))
+
+    if !vadActive {
+        let rate = rms > vadFloor ? 0.02 : 0.2
+        vadFloor = vadFloor + (rms - vadFloor) * rate
+    }
+    let threshold = max(0.012, vadFloor * 2.6 + 0.006)
+    let speakingNow = rms > threshold
+
+    if !vadActive {
+        preRoll.append(contentsOf: chunk)
+        if preRoll.count > preRollLimit {
+            preRoll.removeFirst(preRoll.count - preRollLimit)
+        }
+        if speakingNow {
+            vadActive = true
+            vadVoiceFrames = outCount
+            vadSilenceFrames = 0
+            utterance = preRoll
+            utterance.append(contentsOf: chunk)
+            preRoll.removeAll(keepingCapacity: true)
+            DispatchQueue.main.async {
+                emit(["vad": "start"])
+            }
+        }
+    } else {
+        utterance.append(contentsOf: chunk)
+        if speakingNow {
+            vadVoiceFrames += outCount
+            vadSilenceFrames = 0
+        } else {
+            vadSilenceFrames += outCount
+        }
+
+        if vadSilenceFrames >= silenceHangFrames || utterance.count >= maxUtteranceFrames {
+            let captured = utterance
+            let voiced = vadVoiceFrames
+            utterance.removeAll(keepingCapacity: true)
+            vadActive = false
+            vadVoiceFrames = 0
+            vadSilenceFrames = 0
+
+            // 박수처럼 아주 짧게 튀고 끝난 소리는 음성 인식에 넘기지 않는다.
+            if voiced >= minVoiceFrames {
+                var le = captured.map { $0.littleEndian }
+                let data = le.withUnsafeMutableBytes { Data($0) }
+                let b64 = data.base64EncodedString()
+                DispatchQueue.main.async {
+                    emit(["pcm16k": b64])
+                }
+            }
+        }
+    }
+}
+
+func feedClapBuffer(_ buffer: AVAudioPCMBuffer) {
+    guard let channel = buffer.floatChannelData?[0] else { return }
+    let count = Int(buffer.frameLength)
+    if count == 0 { return }
+
+    var sum: Float = 0
+    var peak: Float = 0
+    for i in 0..<count {
+        let s = channel[i]
+        let a = s >= 0 ? s : -s
+        if a > peak { peak = a }
+        sum += s * s
+    }
+    let rms = sqrt(sum / Float(count))
+    let energy = Double(max(rms, peak * 0.52))
+    let level = min(100.0, max(0.0, (20.0 * log10(energy + 1e-6) + 70.0) * 1.4))
+    let now = ProcessInfo.processInfo.systemUptime * 1000.0
+
+    guard let prevFloor = clapFloor else {
+        clapFloor = level
+        return
+    }
+    let rate = level > prevFloor ? (clapUp ? 0.008 : 0.025) : 0.25
+    let floor = prevFloor + (level - prevFloor) * rate
+    clapFloor = floor
+    let high = level > floor + 12.0 && level > 26.0
+
+    if now < clapMuteUntil {
+        clapUp = high
+        clapPeak = high ? level : 0
+        clapValley = nil
+        clapFirstAt = nil
+        return
+    }
+
+    var doubled = false
+    if !clapUp {
+        if level < floor + 7.0 {
+            clapValley = nil
+        } else if let v = clapValley, level < v {
+            clapValley = level
+        }
+        let rebounded = clapValley == nil || level >= (clapValley ?? 0) + 8.0
+        if high && rebounded {
+            clapUp = true
+            clapPeak = level
+            clapValley = nil
+            if let first = clapFirstAt {
+                let gap = now - first
+                if gap >= 85.0 && gap <= 1050.0 {
+                    doubled = true
+                    clapFirstAt = nil
+                } else {
+                    clapFirstAt = now
+                }
+            } else {
+                clapFirstAt = now
+            }
+        }
+    } else {
+        if level > clapPeak { clapPeak = level }
+        if level < floor + 7.0 {
+            clapUp = false
+            clapPeak = 0
+            clapValley = nil
+        } else if level <= clapPeak - 14.0 {
+            clapUp = false
+            clapPeak = 0
+            clapValley = level
+        }
+    }
+
+    if !doubled, let first = clapFirstAt, now - first > 1050.0 {
+        clapFirstAt = nil
+        clapValley = nil
+    }
+    if doubled {
+        clapMuteUntil = now + 1500.0
+        DispatchQueue.main.async {
+            emit(["clap": true])
+        }
+    }
 }
 
 func stopSession() {
@@ -52,8 +237,7 @@ func scheduleSilenceCommit() {
 }
 
 func startSession() {
-    guard let recognizer, recognizer.isAvailable else {
-        emit(["error": "unavailable"])
+    guard speechArmed, let recognizer, recognizer.isAvailable else {
         return
     }
     stopSession()
@@ -69,32 +253,36 @@ func startSession() {
     request = fresh
 
     task = recognizer.recognitionTask(with: fresh) { result, error in
-        if let result {
-            let said = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !said.isEmpty {
-                if said != lastPartial {
-                    lastPartial = said
-                    emit(["text": said, "final": false])
-                    scheduleSilenceCommit()
-                }
-                if result.isFinal {
-                    silenceTimer?.invalidate()
-                    if said != committedText {
-                        committedText = said
-                        emit(["text": said, "final": true])
+        DispatchQueue.main.async {
+            if let result {
+                let said = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !said.isEmpty {
+                    if said != lastPartial {
+                        lastPartial = said
+                        emit(["text": said, "final": false])
+                        scheduleSilenceCommit()
                     }
-                    startSession()
-                    return
+                    if result.isFinal {
+                        silenceTimer?.invalidate()
+                        if said != committedText {
+                            committedText = said
+                            emit(["text": said, "final": true])
+                        }
+                        startSession()
+                        return
+                    }
                 }
             }
-        }
-        if error != nil {
-            let leftover = lastPartial.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !leftover.isEmpty && leftover != committedText {
-                committedText = leftover
-                emit(["text": leftover, "final": true])
+            if error != nil {
+                let leftover = lastPartial.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !leftover.isEmpty && leftover != committedText {
+                    committedText = leftover
+                    emit(["text": leftover, "final": true])
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    startSession()
+                }
             }
-            startSession()
         }
     }
 }
@@ -102,38 +290,55 @@ func startSession() {
 func startEngine() {
     let input = engine.inputNode
     let format = input.outputFormat(forBus: 0)
+    let rate = format.sampleRate
     input.removeTap(onBus: 0)
-    input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+    input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
         request?.append(buffer)
+        feedClapBuffer(buffer)
+        feedVad16k(buffer, sampleRate: rate)
     }
     engine.prepare()
     do {
         try engine.start()
+        emit(["mic": "ready"])
     } catch {
         emit(["error": "mic:\(error.localizedDescription)"])
         exit(1)
     }
 }
 
-SFSpeechRecognizer.requestAuthorization { status in
+Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
+    if speechArmed && lastPartial.isEmpty && Date().timeIntervalSince(sessionStartedAt) >= sessionSeconds {
+        startSession()
+    }
+}
+
+AVCaptureDevice.requestAccess(for: .audio) { granted in
     DispatchQueue.main.async {
-        guard status == .authorized else {
-            emit(["error": "speech-denied"])
-            exit(1)
-        }
-        recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ko-KR"))
-        guard recognizer != nil else {
-            emit(["error": "no-korean"])
+        guard granted else {
+            emit(["error": "mic-denied"])
             exit(1)
         }
         startEngine()
-        startSession()
-        emit(["ready": true])
 
-        Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
-            // 말을 하는 도중이 아닐 때만 50초마다 세션을 새로 고친다.
-            if lastPartial.isEmpty && Date().timeIntervalSince(sessionStartedAt) >= sessionSeconds {
+        // 이미 Apple 음성 인식이 승인된 상태일 때만 바로 켜고, 미결이면 로컬 Whisper 폴백이 즉시 일한다.
+        if SFSpeechRecognizer.authorizationStatus() == .authorized {
+            recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ko-KR"))
+            if recognizer != nil {
+                speechArmed = true
                 startSession()
+                emit(["ready": true])
+            }
+        } else {
+            SFSpeechRecognizer.requestAuthorization { status in
+                DispatchQueue.main.async {
+                    guard status == .authorized else { return }
+                    recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ko-KR"))
+                    guard recognizer != nil else { return }
+                    speechArmed = true
+                    startSession()
+                    emit(["ready": true])
+                }
             }
         }
     }

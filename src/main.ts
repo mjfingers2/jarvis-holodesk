@@ -59,6 +59,7 @@ import {
   saveContacts,
   setDesktopOverlay,
   setDesktopPassthrough,
+  setDesktopSpeaking,
 } from './desktopBridge';
 import { createStage, type Stage, type ViewMode, type ViewOptions } from './render/stage';
 import type { GearView } from './render/gearLayer';
@@ -146,6 +147,8 @@ const voice = createVoice();
 
 /** 자비스가 깨어 귀를 열고 있나 (홀로데스크가 떠 있는지와는 별개) */
 let awake = false;
+let booting = false;
+let lastClapTriggeredAt = -9999;
 /** 작업대 화면 리스너를 이미 걸었나 (다시 열 때 겹쳐 붙지 않게) */
 let stageBound = false;
 /** 뒤에 깔아 둔 방(웹캠). 대기 모드와 홀로데스크가 같은 화면 하나를 나눠 쓴다. */
@@ -162,6 +165,7 @@ let passthroughOn: boolean | null = null;
 let machineInfo: MachineTelemetry | null = null;
 /** 자비스가 말한 직후 잔향이 마이크로 되들어오는 시간(ms) */
 let ignoreMicUntil = 0;
+let lastDesktopSpeaking = false;
 let camera: Camera | null = null;
 let hands: HandReader | null = null;
 let faces: FaceReader | null = null;
@@ -264,7 +268,18 @@ function chirp(): void {
   }
 }
 
-// 맥 앱: 어디서든 "자비스" 하면 창이 앞으로 나오고 화면이 쓸려 바뀐다.
+// 맥 앱: 어디서든 "자비스" 나 박수 두 번이면 창이 앞으로 나오고 화면이 쓸려 바뀐다.
+if (isDesktop()) {
+  bootLine.textContent = '“자비스” 하고 부르거나 박수 두 번, 또는 아래를 누르세요';
+  window.setInterval(() => {
+    const sp = voice.speaking();
+    if (sp !== lastDesktopSpeaking) {
+      lastDesktopSpeaking = sp;
+      setDesktopSpeaking(sp);
+    }
+  }, 80);
+}
+
 onDesktopVoice(
   (said) => {
     if (!awake) {
@@ -273,8 +288,8 @@ onDesktopVoice(
     } else {
       answerCall();
     }
-    const rest = said.replace(/자비스|쟈비스|자비쓰|jarvis/gi, '').trim();
-    if (rest.length > 1) window.setTimeout(() => onHeard(rest, false), 900);
+    const rest = said.replace(/자비스|쟈비스|자비쓰|저비스|차비스|jarvis|[.,!?]/gi, '').trim();
+    if (rest.length > 1) window.setTimeout(() => onHeard(rest, false), 950);
   },
   (said) => {
     if (!awake) {
@@ -291,9 +306,14 @@ onDesktopVoice(
       setHeard(`듣는 중: “${partial}”…`);
     }
   },
+  () => {
+    triggerClapCall();
+  },
 );
 
 async function runBoot(): Promise<void> {
+  if (booting || awake) return;
+  booting = true;
   bootStart.disabled = true;
   bootStart.textContent = '깨우는 중…';
   const opening = `${greet(moodNow(), Math.random())} 무엇을 도와드릴까요?`;
@@ -302,6 +322,7 @@ async function runBoot(): Promise<void> {
     bootLine.textContent = line;
     await wait(160);
   }
+  booting = false;
   await wakeUp(opening);
 }
 
@@ -498,6 +519,22 @@ function startEars(): void {
  * 박수 두 번을 듣는다. 말을 못 알아듣는 곳에서도 이걸로 자비스를 부를 수 있다.
  * 소리 세기는 초당 60번쯤 봐야 짧은 "짝" 을 놓치지 않는다.
  */
+function triggerClapCall(): void {
+  const now = performance.now();
+  if (voice.speaking() || now < ignoreMicUntil) return;
+  if (now - lastClapTriggeredAt < 1500) return;
+  lastClapTriggeredAt = now;
+  clapState = hushClaps(clapState, now, 1500);
+  setHeard('박수 두 번 — 자비스 호출');
+  lastHeardAt = now;
+  if (!awake) {
+    playSweep();
+    void runBoot();
+    return;
+  }
+  answerCall();
+}
+
 function startClapEars(): void {
   if (clapTimer !== 0) return;
   void createMicMeter().then((meter) => {
@@ -506,17 +543,15 @@ function startClapEars(): void {
     clapTimer = window.setInterval(() => {
       const now = performance.now();
       // 자비스가 말하는 동안에는 제 목소리를 박수로 오해하지 않게 귀를 막는다.
-      if (voice.speaking()) {
-        ignoreMicUntil = now + 450;
-        clapState = hushClaps(clapState, now, 400);
+      if (voice.speaking() || now < ignoreMicUntil) {
+        if (voice.speaking()) ignoreMicUntil = now + 450;
+        clapState = hushClaps(clapState, now, 450);
         return;
       }
       const read = hearClap(clapState, meter.level(), now);
       clapState = read.state;
       if (read.doubled) {
-        setHeard('박수 두 번 — 자비스 호출');
-        lastHeardAt = now;
-        answerCall();
+        triggerClapCall();
       }
     }, 16);
   });
@@ -1118,6 +1153,8 @@ async function askAndSpeak(question: string, withScreen: boolean): Promise<void>
 function speak(line: string): void {
   if (line === '') return;
   ignoreMicUntil = performance.now() + 500;
+  setDesktopSpeaking(true);
+  lastDesktopSpeaking = true;
   if (hud.hidden) standbyLine.textContent = line;
   else showToast(line);
   voice.say(line);

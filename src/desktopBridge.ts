@@ -16,11 +16,13 @@ interface Bridge {
   systemInfo?(): Promise<MachineTelemetry>;
   hide?(): void;
   quit?(): void;
+  setSpeaking?(on: boolean): void;
   setOverlay?(on: boolean): void;
   setPassthrough?(on: boolean): void;
   onWake(handler: (said: string) => void): void;
   onHeard(handler: (said: string) => void): void;
   onPartial?(handler: (said: string) => void): void;
+  onClap?(handler: () => void): void;
 }
 
 function bridge(): Bridge | null {
@@ -49,6 +51,11 @@ export function hideDesktopWindow(): void {
 /** 맥 앱을 완전히 종료한다. */
 export function quitDesktopApp(): void {
   bridge()?.quit?.();
+}
+
+/** 자비스가 말하는 동안 맥 백그라운드 마이크가 자기 목소리를 받아적지 않게 알린다. */
+export function setDesktopSpeaking(on: boolean): void {
+  bridge()?.setSpeaking?.(on);
 }
 
 interface BrowserBattery {
@@ -133,12 +140,14 @@ export function onDesktopVoice(
   wake: (said: string) => void,
   heard: (said: string) => void,
   partial?: (said: string) => void,
+  clap?: () => void,
 ): void {
   const api = bridge();
   if (!api) return;
   api.onWake(wake);
   api.onHeard(heard);
   if (partial) api.onPartial?.(partial);
+  if (clap) api.onClap?.(clap);
 }
 
 /** "이름=번호, 이름=번호" 를 저장한다. 전화 걸 때 번호를 찾는 데 쓴다. */

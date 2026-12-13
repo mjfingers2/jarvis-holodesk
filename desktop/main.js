@@ -7,19 +7,22 @@ import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveFolder } from './server.js';
+import { transcribePcm16kBase64, warmupStt } from './stt.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const distRoot = join(here, '..', 'dist');
 const devUrl = process.env['JARVIS_DEV_URL'];
 
 /** 이 말이 들리면 깨어난다 */
-const WAKE_WORDS = ['자비스', '쟈비스', '자비쓰', 'jarvis'];
+const WAKE_WORDS = ['자비스', '쟈비스', '자비쓰', '저비스', '차비스', 'jarvis'];
 
 let window = null;
 let tray = null;
 let site = null;
 let listener = null;
 let listening = true;
+let jarvisSpeaking = false;
+let muteEchoUntil = 0;
 
 /* ───────── 맥 기능 창구 ───────── */
 
@@ -116,6 +119,11 @@ ipcMain.on('jarvis:hide', () => {
 ipcMain.on('jarvis:quit', () => {
   quitAppNow();
 });
+ipcMain.on('jarvis:speaking', (_event, on) => {
+  const active = Boolean(on);
+  jarvisSpeaking = active;
+  if (!active) muteEchoUntil = Date.now() + 450;
+});
 
 ipcMain.handle('jarvis:openApp', (_event, name) => runCommand('open', ['-a', name]));
 ipcMain.handle('jarvis:openUrl', async (_event, url) => {
@@ -170,24 +178,9 @@ function startListening() {
   });
 }
 
-function handleHeard(line) {
-  if (line === '') return;
-  let message;
-  try {
-    message = JSON.parse(line);
-  } catch {
-    return;
-  }
-  if (typeof message.text !== 'string') return;
-  const said = message.text.trim();
+function dispatchFinalSaid(raw) {
+  const said = String(raw ?? '').trim();
   if (said === '') return;
-
-  // 말하는 도중(final: false)에도 화면 아래 "듣는 중" 줄에는 실시간으로 보여 준다.
-  if (!message.final) {
-    if (window?.isVisible()) window.webContents.send('jarvis:partial', said);
-    return;
-  }
-
   const squished = said.toLowerCase().replace(/\s+/g, '');
   const woke = WAKE_WORDS.some((word) => squished.includes(word));
   const wantsOff = ['꺼줘', '꺼라', '종료', '끝내', '그만', '잘자', '숨어', '닫아'].some((w) =>
@@ -200,6 +193,51 @@ function handleHeard(line) {
     return;
   }
   if (window?.isVisible()) window.webContents.send('jarvis:heard', said);
+}
+
+function handleHeard(line) {
+  if (line === '') return;
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    return;
+  }
+
+  const echoing = jarvisSpeaking || Date.now() < muteEchoUntil;
+
+  if (message.clap === true) {
+    if (echoing || !window) return;
+    if (!window.isVisible()) window.show();
+    window.focus();
+    window.webContents.send('jarvis:clap');
+    return;
+  }
+
+  if (message.vad === 'start') {
+    if (!echoing && window?.isVisible()) {
+      window.webContents.send('jarvis:partial', '말씀 듣는 중');
+    }
+    return;
+  }
+
+  if (typeof message.pcm16k === 'string') {
+    if (echoing) return;
+    void transcribePcm16kBase64(message.pcm16k).then((text) => {
+      if (text && !jarvisSpeaking) dispatchFinalSaid(text);
+    });
+    return;
+  }
+
+  if (typeof message.text !== 'string') return;
+  const said = message.text.trim();
+  if (said === '') return;
+
+  if (!message.final) {
+    if (!echoing && window?.isVisible()) window.webContents.send('jarvis:partial', said);
+    return;
+  }
+  dispatchFinalSaid(said);
 }
 
 function wake(said) {
@@ -356,6 +394,7 @@ async function createWindow() {
 app.whenReady().then(async () => {
   buildMenu();
   buildTray();
+  void warmupStt().catch(() => {});
   await askForMedia();
   await createWindow();
   startListening();

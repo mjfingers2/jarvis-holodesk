@@ -14,7 +14,7 @@ const stage = resolve(root, 'dist/.pack/jarvis-holodesk');
 const INCLUDE = [
   'api', 'src', 'app', 'scripts', 'desktop',
   'public/mediapipe/wasm', 'public/manifest.webmanifest', 'public/sw.js', 'public/icons',
-  'build/icon.icns', 'build/icon-1024.png',
+  'build/icon.icns', 'build/icon-1024.png', 'build/entitlements.mac.plist',
   'index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'capacitor.config.ts', 'README.md', 'LICENSE',
 ];
 

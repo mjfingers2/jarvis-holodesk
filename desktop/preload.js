@@ -8,9 +8,11 @@ contextBridge.exposeInMainWorld('jarvis', {
   systemInfo: () => ipcRenderer.invoke('jarvis:systemInfo'),
   hide: () => ipcRenderer.send('jarvis:hide'),
   quit: () => ipcRenderer.send('jarvis:quit'),
+  setSpeaking: (on) => ipcRenderer.send('jarvis:speaking', Boolean(on)),
   setOverlay: (on) => ipcRenderer.send('jarvis:setOverlay', Boolean(on)),
   setPassthrough: (on) => ipcRenderer.send('jarvis:setPassthrough', Boolean(on)),
   onWake: (handler) => ipcRenderer.on('jarvis:wake', (_event, said) => handler(String(said))),
   onHeard: (handler) => ipcRenderer.on('jarvis:heard', (_event, said) => handler(String(said))),
   onPartial: (handler) => ipcRenderer.on('jarvis:partial', (_event, said) => handler(String(said))),
+  onClap: (handler) => ipcRenderer.on('jarvis:clap', () => handler()),
 });
