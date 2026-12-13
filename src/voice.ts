@@ -6,6 +6,7 @@
  */
 
 import { pickJarvisVoice } from './core/voicePick';
+import { planRestart } from './core/listenRetry';
 
 export interface Voice {
   readonly supported: boolean;
@@ -49,6 +50,11 @@ export function createVoice(): Voice {
   const Ctor = getRecognitionCtor();
   let recognition: RecognitionLike | null = null;
   let wantListening = false;
+  let heardText: ((said: string) => void) | null = null;
+  let startedAt = 0;
+  let lastError: string | null = null;
+  let fails = 0;
+  let retryTimer = 0;
 
   let ctx: AudioContext | null = null;
   let activeSource: AudioBufferSourceNode | null = null;
@@ -157,6 +163,81 @@ export function createVoice(): Voice {
     source.start();
   }
 
+  /** 한 번 켠다. 끊기면 onend 가 알아서 다시 부른다. */
+  function armListening(): void {
+    if (!Ctor || !wantListening || !heardText) return;
+    window.clearTimeout(retryTimer);
+
+    // 앞의 것이 아직 돌고 있으면 겹치지 않게 내린다
+    try {
+      recognition?.stop();
+    } catch {
+      /* 이미 멈췄으면 무시 */
+    }
+
+    const onText = heardText;
+    const machine = new Ctor();
+    recognition = machine;
+    machine.lang = 'ko-KR';
+    machine.continuous = true;
+    machine.interimResults = false;
+    machine.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const said = event.results[i]?.[0]?.transcript ?? '';
+        if (said.trim() !== '') onText(said);
+      }
+    };
+    machine.onerror = (event) => {
+      lastError = event.error;
+    };
+    machine.onend = () => {
+      if (recognition !== machine) return; // 이미 새것으로 갈아탔다
+      scheduleRestart();
+    };
+
+    startedAt = Date.now();
+    lastError = null;
+    try {
+      machine.start();
+    } catch {
+      // 아직 앞의 것이 안 끝났을 수 있다. 조금 뒤에 다시.
+      scheduleRestart();
+    }
+  }
+
+  function scheduleRestart(): void {
+    if (!wantListening) return;
+    const plan = planRestart(lastError, Date.now() - startedAt, fails);
+    if (!plan) {
+      // 마이크를 거절당했다. 다시 눌러 주기 전까지는 듣지 않는다.
+      wantListening = false;
+      recognition = null;
+      return;
+    }
+    fails = plan.fails;
+    recognition = null;
+    window.clearTimeout(retryTimer);
+    retryTimer = window.setTimeout(armListening, plan.delayMs);
+  }
+
+  /**
+   * 휴대폰은 화면을 끄거나 다른 앱에 갔다 오면 듣기가 조용히 죽는다.
+   * 돌아왔을 때 한 번 더 두드려 준다.
+   */
+  let watching = false;
+  function watchComingBack(): void {
+    if (watching || typeof document === 'undefined') return;
+    watching = true;
+    const retry = (): void => {
+      if (!wantListening || document.visibilityState !== 'visible') return;
+      fails = 0;
+      armListening();
+    };
+    document.addEventListener('visibilitychange', retry);
+    window.addEventListener('pageshow', retry);
+    window.addEventListener('focus', retry);
+  }
+
   return {
     supported: Ctor !== null,
 
@@ -174,34 +255,17 @@ export function createVoice(): Voice {
 
     listen(onText) {
       if (!Ctor) return;
+      heardText = onText;
       wantListening = true;
-      recognition = new Ctor();
-      recognition.lang = 'ko-KR';
-      recognition.continuous = true;
-      recognition.interimResults = false;
-      recognition.onresult = (event) => {
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const said = event.results[i]?.[0]?.transcript ?? '';
-          if (said.trim() !== '') onText(said);
-        }
-      };
-      recognition.onerror = (event) => {
-        if (event.error === 'not-allowed') wantListening = false;
-      };
-      recognition.onend = () => {
-        if (wantListening) {
-          try {
-            recognition?.start();
-          } catch {
-            /* 이미 돌고 있으면 무시 */
-          }
-        }
-      };
-      recognition.start();
+      fails = 0;
+      armListening();
+      watchComingBack();
     },
 
     stop() {
       wantListening = false;
+      heardText = null;
+      window.clearTimeout(retryTimer);
       recognition?.stop();
       recognition = null;
       stopCurrentSpeech();
