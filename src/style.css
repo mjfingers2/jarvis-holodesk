@@ -304,29 +304,22 @@ html.standby-clear body::before {
   text-shadow: var(--holo-shadow);
 }
 
-/* 정중앙 제작자(MJ KANG) 홀로그램 표시 — 박스 없음, 마우스 클릭 통과 */
-.hud-center {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+/* 제작자(MJ KANG) 홀로그램 표시 — 가운데가 아니라 왼쪽 가장자리 기둥 안에 선다 */
+.hud-maker {
   display: grid;
-  justify-items: center;
-  gap: 6px;
-  text-align: center;
+  justify-items: start;
+  gap: 5px;
+  text-align: left;
+  max-width: min(470px, 33vw);
   pointer-events: none;
   user-select: none;
-  transition: transform 600ms cubic-bezier(0.16, 1, 0.3, 1), opacity 500ms ease;
-}
-#standby.hushed .hud-center {
-  transform: translate(-50%, -50%) scale(0.86);
-  opacity: 0;
 }
 .center-top {
   margin: 0;
   font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: 0.2em;
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  white-space: pre;
   color: var(--holo-ink);
   text-shadow: var(--holo-shadow);
   opacity: 0.88;
@@ -334,10 +327,10 @@ html.standby-clear body::before {
 .center-maker {
   margin: 0;
   font-family: var(--mono);
-  font-size: clamp(18px, 2.3vw, 28px);
+  font-size: clamp(15px, 1.5vw, 20px);
   font-weight: 700;
-  letter-spacing: 0.32em;
-  text-indent: 0.32em;
+  letter-spacing: 0.24em;
+  text-indent: 0.24em;
   color: var(--holo-bright);
   text-shadow:
     0 0 3px rgba(0, 14, 28, 0.98),
@@ -348,31 +341,26 @@ html.standby-clear body::before {
 .center-sub {
   margin: 0;
   font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: 0.16em;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
   color: var(--holo-ink);
   text-shadow: var(--holo-shadow);
   opacity: 0.9;
 }
 
-/* 화면 안쪽 사분면에도 펼쳐지는 파란 홀로그램 노드 글자 */
-.inner-node {
-  position: fixed;
+/* 가장자리 기둥 안의 섹터 글자 */
+.edge-node {
   font-family: var(--mono);
   font-size: 10px;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
   color: var(--holo-ink);
   text-shadow: var(--holo-shadow);
-  opacity: 0.76;
+  opacity: 0.8;
   pointer-events: none;
   user-select: none;
-  transition: opacity 520ms ease;
+  white-space: nowrap;
 }
-.inner-node.nw { top: 31%; left: 23%; }
-.inner-node.ne { top: 31%; right: 23%; text-align: right; }
-.inner-node.sw { bottom: 31%; left: 23%; }
-.inner-node.se { bottom: 31%; right: 23%; text-align: right; }
-#standby.hushed .inner-node { opacity: 0; }
 
 /* 네 모서리 — 뒤에 네모 박스 전부 삭제, 오직 파란 글자만 */
 .corner {
@@ -415,12 +403,24 @@ html.standby-clear body::before {
   user-select: none;
 }
 
-/* 양옆 세로 전체에 걸치는 파란 눈금·데이터 글자 */
-.edge-rail {
+/* 양옆 가장자리 기둥 — 세로 가운데에 서되, 화면 가운데는 비워 둔다 */
+.edge-col {
   position: fixed;
   top: 50%;
-  margin: 0;
   transform: translateY(-50%);
+  display: grid;
+  gap: 18px;
+  max-width: min(480px, 34vw);
+  pointer-events: none;
+  transition: transform 560ms cubic-bezier(0.16, 1, 0.3, 1), opacity 480ms ease;
+}
+.edge-col.left { left: calc(var(--safe-left) + 18px); justify-items: start; }
+.edge-col.right { right: calc(var(--safe-right) + 18px); justify-items: end; text-align: right; }
+#standby.hushed .edge-col.left { transform: translate(32px, -50%); opacity: 0; }
+#standby.hushed .edge-col.right { transform: translate(-32px, -50%); opacity: 0; }
+
+.edge-rail {
+  margin: 0;
   font-family: var(--mono);
   font-size: 10.5px;
   line-height: 1.75;
@@ -431,10 +431,6 @@ html.standby-clear body::before {
   user-select: none;
   transition: transform 560ms cubic-bezier(0.16, 1, 0.3, 1), opacity 480ms ease;
 }
-.edge-rail.left { left: calc(var(--safe-left) + 18px); }
-.edge-rail.right { right: calc(var(--safe-right) + 18px); text-align: right; }
-#standby.hushed .edge-rail.left { transform: translate(32px, -50%); opacity: 0; }
-#standby.hushed .edge-rail.right { transform: translate(-32px, -50%); opacity: 0; }
 
 /* 박스 없는 순수 파란 홀로그램 밑줄 입력창과 파란 글자 단추 */
 #standbyForm {
@@ -526,7 +522,7 @@ html.standby-clear body::before {
     top: calc(var(--safe-top) + 178px);
     max-width: min(580px, 90vw);
   }
-  .hud-strip.bottom-center, .inner-node { display: none; }
+  .hud-strip.bottom-center, .edge-node { display: none; }
 }
 @media (max-width: 760px) {
   .corner-readout { font-size: 8.5px; line-height: 1.42; letter-spacing: 0.02em; }
@@ -556,14 +552,15 @@ html.standby-clear body::before {
   #standbyMark .tag { display: none; }
   #standbyLine { font-size: 12.5px; }
 
-  .hud-center { top: 44%; gap: 4px; width: 88vw; }
-  .center-top { font-size: 8.5px; letter-spacing: 0.12em; }
-  .center-maker { font-size: 16px; letter-spacing: 0.22em; text-indent: 0.22em; }
-  .center-sub { font-size: 8.5px; letter-spacing: 0.08em; }
+  .hud-maker { gap: 3px; max-width: calc(58vw - 20px); }
+  .center-top { font-size: 8px; letter-spacing: 0.08em; }
+  .center-maker { font-size: 14px; letter-spacing: 0.18em; text-indent: 0.18em; }
+  .center-sub { font-size: 8px; letter-spacing: 0.06em; }
 
-  .edge-rail { top: 44%; font-size: 8.5px; line-height: 1.55; letter-spacing: 0.03em; }
-  .edge-rail.left { left: calc(var(--safe-left) + 8px); }
-  .edge-rail.right { right: calc(var(--safe-right) + 8px); }
+  .edge-col { gap: 10px; max-width: calc(58vw - 20px); }
+  .edge-col.left { left: calc(var(--safe-left) + 8px); }
+  .edge-col.right { right: calc(var(--safe-right) + 8px); }
+  .edge-rail { font-size: 8.5px; line-height: 1.55; letter-spacing: 0.03em; }
 
   .corner.bl {
     left: calc(var(--safe-left) + 10px);
@@ -595,7 +592,7 @@ html.standby-clear body::before {
   #standbyForm button { font-size: 13px; flex-shrink: 0; }
 }
 @media (max-height: 520px) and (min-width: 761px) {
-  .edge-rail, .inner-node, .hud-strip.bottom-center { display: none; }
+  .edge-rail, .edge-node, .hud-strip.bottom-center { display: none; }
   .corner-readout { font-size: 8.5px; line-height: 1.38; }
   .hud-top-center {
     top: calc(var(--safe-top) + 10px);
@@ -606,8 +603,8 @@ html.standby-clear body::before {
   #standbyMark .ring.mini { width: 22px; height: 22px; }
   #standbyMark .tag { display: none; }
   #standbyLine { font-size: 12px; }
-  .hud-center { top: 46%; gap: 3px; }
-  .center-maker { font-size: 16px; }
+  .hud-maker { gap: 3px; }
+  .center-maker { font-size: 15px; }
   .center-top, .center-sub { font-size: 8.5px; }
   .corner.bl { max-width: 280px; gap: 3px; }
   .corner.br { width: min(370px, 48vw); gap: 4px; }
@@ -617,7 +614,7 @@ html.standby-clear body::before {
   #standbySay { font-size: 16px; padding: 4px 4px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .edge-bar, .hud-top-center, .hud-center, .corner, .edge-rail, .inner-node { transition: none; }
+  .edge-bar, .hud-top-center, .corner, .edge-col { transition: none; }
 }
 
 /* ───────── 링 ───────── */

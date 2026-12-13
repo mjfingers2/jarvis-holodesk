@@ -71,19 +71,22 @@
           <pre id="cornerTR" class="corner-readout"></pre>
         </aside>
 
-        <pre id="railL" class="edge-rail left" aria-hidden="true"></pre>
-        <pre id="railR" class="edge-rail right" aria-hidden="true"></pre>
+        <!-- 양옆 가장자리 기둥 — 눈금·섹터 글자와 제작자 표시가 가운데를 비우고 왼쪽·오른쪽 중앙에 선다 -->
+        <div class="edge-col left" aria-hidden="true">
+          <pre id="railL" class="edge-rail"></pre>
+          <div id="hudCenter" class="hud-maker">
+            <p id="centerTop" class="center-top">── ◈  J . A . R . V . I . S .   H O L O G R A P H I C   S Y S T E M  ◈ ──</p>
+            <p id="centerMaker" class="center-maker">CREATED BY  MJ KANG</p>
+            <p id="centerSub" class="center-sub">APPLE SILICON · PERSONAL MAC HUD · MK-VII</p>
+          </div>
+          <span id="gridNW" class="edge-node"></span>
+          <span id="gridSW" class="edge-node"></span>
+        </div>
 
-        <!-- 구석만이 아니라 투명 화면 안쪽 전역에도 펼쳐지는 파란 홀로그램 섹터 글자와 정중앙 제작자 표시 -->
-        <span id="gridNW" class="inner-node nw" aria-hidden="true"></span>
-        <span id="gridNE" class="inner-node ne" aria-hidden="true"></span>
-        <span id="gridSW" class="inner-node sw" aria-hidden="true"></span>
-        <span id="gridSE" class="inner-node se" aria-hidden="true"></span>
-
-        <div id="hudCenter" class="hud-center" aria-label="제작자 정보">
-          <p id="centerTop" class="center-top">── ◈  J . A . R . V . I . S .   H O L O G R A P H I C   S Y S T E M  ◈ ──</p>
-          <p id="centerMaker" class="center-maker">CREATED BY  MJ KANG</p>
-          <p id="centerSub" class="center-sub">APPLE SILICON · PERSONAL MAC HUD · MK-VII</p>
+        <div class="edge-col right" aria-hidden="true">
+          <pre id="railR" class="edge-rail"></pre>
+          <span id="gridNE" class="edge-node"></span>
+          <span id="gridSE" class="edge-node"></span>
         </div>
 
         <aside class="corner bl" data-hit aria-label="좌하단 음성 채널">

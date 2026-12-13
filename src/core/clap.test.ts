@@ -65,6 +65,40 @@ describe('hearClap', () => {
     expect(play([...loudRoom(40), ...hard, ...loudRoom(19), ...hard, ...loudRoom(10)]).length).toBe(1);
   });
 
+  it('같은 간격으로 계속 울리는 알림음(0.5초 간격)은 처음 한 번 말고는 계속 부르지 않는다', () => {
+    // 크롬 가짜 마이크의 삑 소리와 같은 모양: 짧고 센 소리가 30틱(≈0.48초)마다 끝없이 반복된다.
+    // 소리가 막 시작된 순간은 사람 귀에도 "짝—짝" 과 같으니 한 번은 불릴 수 있지만,
+    // 12초가 지나도록 2초마다 또 불리면 안 된다 (예전에는 그랬다).
+    const beep = [92, 92];
+    const stream = [...room(20)];
+    for (let i = 0; i < 25; i++) stream.push(...beep, ...room(28));
+    const hits = play(stream);
+    expect(hits.length).toBeLessThanOrEqual(1);
+    expect(hits.filter((at) => at > 1500)).toEqual([]);
+  });
+
+  it('1초 간격으로 반복되는 두드림에는 아예 안 불린다', () => {
+    const knock = [88, 70];
+    const stream = [...room(20)];
+    for (let i = 0; i < 15; i++) stream.push(...knock, ...room(61));
+    expect(play(stream)).toEqual([]);
+  });
+
+  it('반복음이 지나간 뒤 조용해지면 다시 박수를 알아듣는다', () => {
+    const beep = [92, 92];
+    const noisy = [...room(20)];
+    for (let i = 0; i < 10; i++) noisy.push(...beep, ...room(28));
+    const quietFrom = (noisy.length + 40) * 16;
+    const hits = play([...noisy, ...room(80), ...CLAP, ...room(19), ...CLAP, ...room(10)]);
+    expect(hits.filter((at) => at > quietFrom).length).toBe(1);
+  });
+
+  it('박수 한 번이 두 조각으로 잡혀도 두 번째 박수를 놓치지 않는다', () => {
+    // 첫 박수가 [85,70] / [60] 처럼 끊겨 두 번 솟은 뒤, 300ms 뒤 두 번째 박수가 온다
+    const hits = play([...room(20), 85, 70, 40, 62, 45, ...room(15), ...CLAP, ...room(10)]);
+    expect(hits.length).toBe(1);
+  });
+
   it('입을 막아 두면 박수를 쳐도 안 불린다', () => {
     const hushed = hushClaps(noClaps(), 0, 5000);
     expect(play([...room(20), ...CLAP, ...room(19), ...CLAP, ...room(10)], hushed)).toEqual([]);

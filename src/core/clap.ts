@@ -3,6 +3,8 @@
  * - 실제 방에서는 첫 박수 뒤 벽 울림(잔향)이 남으므로, 바닥까지 다 안 꺼져도
  *   고점(peak)에서 뚜렷하게 꺾여 내려오면 저점(valley)을 추적하다가 다시 튀어 오를 때 다음 박수로 센다.
  * - 내려가는 중인 잔향 꼬리는 valley 만 낮출 뿐 새 박수로 오해하지 않는다.
+ * - 첫 박수는 **앞이 조용했을 때만** 센다. 같은 간격으로 계속 울리는 소리(알림음·노래 박자·두드림)는
+ *   파형만 보면 박수 두 번과 똑같아서, 이 "조용한 앞자락" 조건이 없으면 몇 초마다 자비스가 불린다.
  * 밖에서 쓰는 것: noClaps, hearClap, hushClaps 세 개.
  */
 
@@ -17,6 +19,8 @@ export interface ClapState {
   readonly valley: number | null;
   /** 첫 박수 시각(ms). 아직 없으면 null */
   readonly firstAt: number | null;
+  /** 짝이든 아니든 마지막으로 소리가 튄 시각(ms). 아직 없으면 null */
+  readonly lastBurstAt: number | null;
   /** 이 시각까지는 아무것도 세지 않는다 */
   readonly muteUntil: number;
 }
@@ -33,12 +37,14 @@ const REBOUND = 8;
 const LOUD = 26;
 /** 두 박수 사이 간격 (너무 붙어 있으면 한 번의 울림, 너무 멀면 남남) */
 const MIN_GAP = 85;
-const MAX_GAP = 1050;
+const MAX_GAP = 800;
+/** 첫 박수 앞은 이만큼 조용해야 한다 (MAX_GAP 보다 길어야 반복음이 짝을 못 만든다) */
+const LEAD = 900;
 /** 두 번을 세고 난 뒤 쉬는 시간. 세 번째 박수에 또 불리지 않게 */
 const REST = 1500;
 
 export function noClaps(): ClapState {
-  return { floor: null, up: false, peak: 0, valley: null, firstAt: null, muteUntil: 0 };
+  return { floor: null, up: false, peak: 0, valley: null, firstAt: null, lastBurstAt: null, muteUntil: 0 };
 }
 
 /** 지금부터 ms 동안은 안 듣는다 (자비스가 말하는 동안 제 소리에 반응하지 않게) */
@@ -68,7 +74,16 @@ export function hearClap(
 
   if (now < state.muteUntil) {
     return {
-      state: { ...state, floor, up: high, peak: high ? level : 0, valley: null, firstAt: null },
+      state: {
+        ...state,
+        floor,
+        up: high,
+        peak: high ? level : 0,
+        valley: null,
+        firstAt: null,
+        // 귀를 막고 있는 동안 난 소리도 "앞자락이 조용했나" 를 따질 때는 센다
+        lastBurstAt: high && !state.up ? now : state.lastBurstAt,
+      },
       doubled: false,
     };
   }
@@ -77,6 +92,7 @@ export function hearClap(
   let peak = state.peak;
   let valley = state.valley;
   let firstAt = state.firstAt;
+  let lastBurstAt = state.lastBurstAt;
   let doubled = false;
 
   if (!up) {
@@ -94,9 +110,12 @@ export function hearClap(
       if (gap >= MIN_GAP && gap <= MAX_GAP) {
         doubled = true;
         firstAt = null;
-      } else {
+      } else if (lastBurstAt === null || now - lastBurstAt > LEAD) {
         firstAt = now;
       }
+      // 앞이 조용하지 않았으면 첫 박수로 세지 않되, 이미 세 둔 첫 박수를 지우지도 않는다
+      // (박수 한 번이 두 조각으로 잡혀도 두 번째 박수를 놓치지 않게).
+      lastBurstAt = now;
     }
   } else {
     if (level > peak) peak = level;
@@ -117,7 +136,15 @@ export function hearClap(
   }
 
   return {
-    state: { floor, up, peak, valley, firstAt, muteUntil: doubled ? now + REST : state.muteUntil },
+    state: {
+      floor,
+      up,
+      peak,
+      valley,
+      firstAt,
+      lastBurstAt,
+      muteUntil: doubled ? now + REST : state.muteUntil,
+    },
     doubled,
   };
 }
