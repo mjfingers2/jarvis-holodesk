@@ -41,7 +41,7 @@
         <p class="tiny" id="bootNote">카메라와 마이크를 씁니다. 사진·소리는 어디에도 보내지 않고 이 기기 안에서만 씁니다.</p>
       </div>
 
-      <!-- 큰 화면이 걷히면 가운데 원래 화면은 비워 두고 양옆·위아래 파란 테두리와 네 모서리 파란 글자만 남는다 -->
+      <!-- 큰 화면이 걷히면 배경 박스 없이 투명 화면 전체에 파란 홀로그램 글자만 펼쳐진다 -->
       <div id="standby" class="hushed" hidden>
         <div class="edge-frame" aria-hidden="true">
           <span class="edge-bar top"></span>
@@ -50,44 +50,62 @@
           <span class="edge-bar right"></span>
         </div>
 
-        <div class="edge-voice" data-hit>
-          <div id="standbyMark">
-            <div class="ring mini">
-              <span class="ring-a"></span><span class="ring-b"></span><span class="core"></span>
-            </div>
-            <span class="tag">J.A.R.V.I.S.</span>
-          </div>
-          <p id="standbyLine">무엇을 도와드릴까요?</p>
-        </div>
-
-        <aside class="corner tl" aria-label="좌상단 상태">
+        <aside class="corner tl" aria-label="좌상단 맥 시스템 정보">
           <pre id="cornerTL" class="corner-readout"></pre>
         </aside>
 
-        <aside class="corner tr" aria-label="우상단 상태">
+        <div class="hud-top-center">
+          <p id="hudTopCenter" class="hud-strip"></p>
+          <div class="edge-voice" data-hit>
+            <div id="standbyMark">
+              <div class="ring mini">
+                <span class="ring-a"></span><span class="ring-b"></span><span class="core"></span>
+              </div>
+              <span class="tag">J.A.R.V.I.S.</span>
+            </div>
+            <p id="standbyLine">무엇을 도와드릴까요?</p>
+          </div>
+        </div>
+
+        <aside class="corner tr" aria-label="우상단 배터리 및 메모리 정보">
           <pre id="cornerTR" class="corner-readout"></pre>
         </aside>
 
         <pre id="railL" class="edge-rail left" aria-hidden="true"></pre>
         <pre id="railR" class="edge-rail right" aria-hidden="true"></pre>
 
+        <!-- 구석만이 아니라 투명 화면 안쪽 전역에도 펼쳐지는 파란 홀로그램 섹터 글자와 정중앙 제작자 표시 -->
+        <span id="gridNW" class="inner-node nw" aria-hidden="true"></span>
+        <span id="gridNE" class="inner-node ne" aria-hidden="true"></span>
+        <span id="gridSW" class="inner-node sw" aria-hidden="true"></span>
+        <span id="gridSE" class="inner-node se" aria-hidden="true"></span>
+
+        <div id="hudCenter" class="hud-center" aria-label="제작자 정보">
+          <p id="centerTop" class="center-top">── ◈  J . A . R . V . I . S .   H O L O G R A P H I C   S Y S T E M  ◈ ──</p>
+          <p id="centerMaker" class="center-maker">CREATED BY  MJ KANG</p>
+          <p id="centerSub" class="center-sub">APPLE SILICON · PERSONAL MAC HUD · MK-VII</p>
+        </div>
+
         <aside class="corner bl" data-hit aria-label="좌하단 음성 채널">
           <pre id="cornerBL" class="corner-readout"></pre>
           <p id="standbyHeard" class="heard"></p>
         </aside>
 
+        <p id="hudBottomCenter" class="hud-strip bottom-center" aria-hidden="true"></p>
+
         <aside class="corner br" data-hit aria-label="우하단 명령창">
           <pre id="cornerBR" class="corner-readout"></pre>
           <div class="chips">
-            <button type="button" data-cmd="홀로데스크 열어">홀로데스크 열어</button>
-            <button type="button" data-cmd="지금 몇 시야">지금 몇 시야</button>
-            <button type="button" data-cmd="오늘 며칠이야">오늘 며칠이야</button>
-            <button type="button" data-cmd="계산기 켜줘">계산기 켜줘</button>
-            <button type="button" data-cmd="뭐 할 수 있어">뭐 할 수 있어</button>
+            <button type="button" data-cmd="홀로데스크 열어">[ 홀로데스크 열어 ]</button>
+            <button type="button" data-cmd="지금 몇 시야">[ 지금 몇 시야 ]</button>
+            <button type="button" data-cmd="배터리 얼마야">[ 배터리·맥 상태 ]</button>
+            <button type="button" data-cmd="계산기 켜줘">[ 계산기 켜줘 ]</button>
+            <button type="button" id="standbyHideBtn">[ 숨기기 ]</button>
+            <button type="button" id="standbyQuitBtn" class="quit-link">[ ✕ 종료 ]</button>
           </div>
           <form id="standbyForm" autocomplete="off">
-            <input id="standbySay" type="text" placeholder="“자비스” 또는 박수 두 번 · 명령 입력" />
-            <button type="submit">보내기</button>
+            <input id="standbySay" type="text" placeholder="명령 입력 (예: 홀로데스크 열어, 자비스 꺼줘)" />
+            <button type="submit">SEND ↵</button>
           </form>
         </aside>
       </div>

@@ -9,6 +9,8 @@ export type Intent =
   | 'wake'
   | 'open'
   | 'close'
+  | 'hide'
+  | 'quit'
   | 'scan'
   | 'sidescan'
   | 'merge'
@@ -57,6 +59,8 @@ const RULES: readonly Rule[] = [
   { intent: 'menu', all: [['메뉴', '명령창', 'menu']] },
   { intent: 'reset', all: [['제자리', '초기위치', '가운데로', 'reset']] },
   { intent: 'clear', all: [['지워', '비워', '초기화', '다시해', 'clear']] },
+  { intent: 'hide', all: [['숨어', '숨겨', '가려', '뒤로가', '비켜']] },
+  { intent: 'quit', all: [['꺼줘', '꺼라', '끄자', '꺼져', '종료', '끝내', '그만', '닫아', '나가', '잘자', '굿나잇', 'quit', 'exit']] },
   { intent: 'wake', all: [['자비스', '쟈비스', 'jarvis', '자비쓰']] },
 ];
 
@@ -64,6 +68,8 @@ const REPLIES: Record<Intent, string> = {
   wake: '네, 듣고 있습니다. 무엇을 도와드릴까요?',
   open: '홀로데스크 바로 띄워 드리겠습니다.',
   close: '홀로데스크는 닫아 두겠습니다. 필요하시면 언제든 다시 불러 주시죠.',
+  hide: '화면은 조용히 숨겨 두겠습니다. 필요하실 때 자비스 하고 다시 불러 주십시오.',
+  quit: '알겠습니다. 시스템을 종료하겠습니다. 편히 쉬십시오.',
   scan: '스캔 들어가겠습니다. 물건을 화면 가운데에 잠시만 그대로 들고 계셔 주시겠어요?',
   sidescan: '이번엔 옆모습도 잡아 보죠. 물건을 옆으로 살짝 돌려 주시겠어요?',
   merge: '두 모델을 하나로 결합해 보죠. 어떤 형태가 나올지 저도 궁금하군요.',

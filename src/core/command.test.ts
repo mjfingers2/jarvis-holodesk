@@ -16,6 +16,15 @@ describe('parseCommand', () => {
     expect(parseCommand('홀로데스크 켜')).toBe('open');
   });
 
+  it('"자비스 꺼줘" 나 "종료해" 는 호출이 아니라 자비스 종료로 알아듣는다', () => {
+    expect(parseCommand('자비스 꺼줘')).toBe('quit');
+    expect(parseCommand('종료해')).toBe('quit');
+    expect(parseCommand('그만 꺼져')).toBe('quit');
+    expect(parseCommand('창 숨겨줘')).toBe('hide');
+    expect(needsHolodesk('quit')).toBe(false);
+    expect(needsHolodesk('hide')).toBe(false);
+  });
+
   it('홀로그램 명령들을 알아듣는다', () => {
     expect(parseCommand('분해해')).toBe('explode');
     expect(parseCommand('단면 보여줘')).toBe('section');

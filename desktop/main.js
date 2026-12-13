@@ -3,6 +3,7 @@
 import { app, BrowserWindow, Menu, Tray, nativeImage, screen, shell, systemPreferences, ipcMain } from 'electron';
 import { spawn, execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveFolder } from './server.js';
@@ -27,6 +28,94 @@ function runCommand(file, args) {
     execFile(file, args, (error) => done(!error));
   });
 }
+
+function readStdout(file, args) {
+  return new Promise((done) => {
+    execFile(file, args, { timeout: 2000 }, (error, stdout) => done(error ? '' : String(stdout)));
+  });
+}
+
+let cachedMacVer = '';
+
+async function readMacSystemInfo() {
+  if (!cachedMacVer && process.platform === 'darwin') {
+    const ver = (await readStdout('sw_vers', ['-productVersion'])).trim();
+    cachedMacVer = ver ? `macOS ${ver}` : `Darwin ${os.release()}`;
+  }
+  const cpus = os.cpus();
+  const chip = (cpus[0]?.model ?? os.arch()).trim();
+  const cores = cpus.length || 1;
+  const totalGb = os.totalmem() / 1073741824;
+  const usedGb = Math.max(0.4, totalGb - os.freemem() / 1073741824);
+  const load1 = os.loadavg()[0] ?? 0;
+
+  let localIp = 'LOCAL';
+  const nets = os.networkInterfaces();
+  for (const list of Object.values(nets)) {
+    for (const item of list ?? []) {
+      if (item.family === 'IPv4' && !item.internal) {
+        localIp = item.address;
+        break;
+      }
+    }
+    if (localIp !== 'LOCAL') break;
+  }
+
+  let batteryPct = null;
+  let batteryState = 'AC POWER';
+  let batteryTime = null;
+  if (process.platform === 'darwin') {
+    const batt = await readStdout('pmset', ['-g', 'batt']);
+    const pctMatch = batt.match(/(\d+)%/);
+    if (pctMatch) batteryPct = Number(pctMatch[1]);
+    const lower = batt.toLowerCase();
+    if (lower.includes('discharging')) batteryState = 'BATTERY';
+    else if (lower.includes('charging') && !lower.includes('discharging')) batteryState = 'AC · CHARGING';
+    else if (lower.includes('charged')) batteryState = 'AC · CHARGED';
+    else if (lower.includes('ac power')) batteryState = 'AC POWER';
+    const remMatch = batt.match(/(\d+:\d+)\s+remaining/i);
+    if (remMatch && remMatch[1] !== '0:00') batteryTime = remMatch[1];
+  }
+
+  return {
+    chip,
+    cores,
+    arch: os.arch().toUpperCase(),
+    osLabel: cachedMacVer || `${os.type()} ${os.release()}`,
+    host: os.hostname().replace(/\.local$/i, ''),
+    ramUsedGb: Number(usedGb.toFixed(1)),
+    ramTotalGb: Number(totalGb.toFixed(1)),
+    cpuLoadPct: Math.min(100, Math.max(1, Math.round((load1 / cores) * 100))),
+    loadAvg: Number(load1.toFixed(2)),
+    hostUptimeSec: Math.floor(os.uptime()),
+    localIp,
+    batteryPct,
+    batteryState,
+    batteryTime,
+  };
+}
+
+function quitAppNow() {
+  app.isQuitting = true;
+  listening = false;
+  listener?.kill();
+  listener = null;
+  site?.close();
+  site = null;
+  if (window && !window.isDestroyed()) {
+    window.destroy();
+  }
+  window = null;
+  app.quit();
+}
+
+ipcMain.handle('jarvis:systemInfo', () => readMacSystemInfo());
+ipcMain.on('jarvis:hide', () => {
+  window?.hide();
+});
+ipcMain.on('jarvis:quit', () => {
+  quitAppNow();
+});
 
 ipcMain.handle('jarvis:openApp', (_event, name) => runCommand('open', ['-a', name]));
 ipcMain.handle('jarvis:openUrl', async (_event, url) => {
@@ -89,17 +178,27 @@ function handleHeard(line) {
   } catch {
     return;
   }
-  if (typeof message.text !== 'string' || !message.final) return;
+  if (typeof message.text !== 'string') return;
+  const said = message.text.trim();
+  if (said === '') return;
 
-  const said = message.text;
+  // 말하는 도중(final: false)에도 화면 아래 "듣는 중" 줄에는 실시간으로 보여 준다.
+  if (!message.final) {
+    if (window?.isVisible()) window.webContents.send('jarvis:partial', said);
+    return;
+  }
+
   const squished = said.toLowerCase().replace(/\s+/g, '');
   const woke = WAKE_WORDS.some((word) => squished.includes(word));
+  const wantsOff = ['꺼줘', '꺼라', '종료', '끝내', '그만', '잘자', '숨어', '닫아'].some((w) =>
+    squished.includes(w),
+  );
 
-  if (woke) {
+  // "자비스 꺼줘" 처럼 이름과 종료를 함께 말했으면 깨우지 않고 바로 명령으로 보낸다.
+  if (woke && !wantsOff) {
     wake(said);
     return;
   }
-  // 이미 떠 있을 때만 보통 말도 전달한다 (몰래 받아적지 않는다)
   if (window?.isVisible()) window.webContents.send('jarvis:heard', said);
 }
 
@@ -147,7 +246,7 @@ function buildTray() {
         click: () => setListening(!listening),
       },
       { type: 'separator' },
-      { label: '끝내기', click: () => app.quit() },
+      { label: '끝내기', click: () => quitAppNow() },
     ]),
   );
 }

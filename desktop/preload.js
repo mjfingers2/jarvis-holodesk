@@ -5,8 +5,12 @@ contextBridge.exposeInMainWorld('jarvis', {
   openApp: (app) => ipcRenderer.invoke('jarvis:openApp', String(app)),
   call: (number, video) => ipcRenderer.invoke('jarvis:call', String(number), Boolean(video)),
   openUrl: (url) => ipcRenderer.invoke('jarvis:openUrl', String(url)),
+  systemInfo: () => ipcRenderer.invoke('jarvis:systemInfo'),
+  hide: () => ipcRenderer.send('jarvis:hide'),
+  quit: () => ipcRenderer.send('jarvis:quit'),
   setOverlay: (on) => ipcRenderer.send('jarvis:setOverlay', Boolean(on)),
   setPassthrough: (on) => ipcRenderer.send('jarvis:setPassthrough', Boolean(on)),
   onWake: (handler) => ipcRenderer.on('jarvis:wake', (_event, said) => handler(String(said))),
   onHeard: (handler) => ipcRenderer.on('jarvis:heard', (_event, said) => handler(String(said))),
+  onPartial: (handler) => ipcRenderer.on('jarvis:partial', (_event, said) => handler(String(said))),
 });

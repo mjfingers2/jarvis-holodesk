@@ -5,6 +5,7 @@
  */
 
 import type { SystemJob } from './core/system';
+import type { MachineTelemetry } from './core/cornerHud';
 
 const CONTACTS_SLOT = 'jarvis.contacts';
 
@@ -12,10 +13,14 @@ interface Bridge {
   openApp(app: string): Promise<boolean>;
   call(number: string, video: boolean): Promise<boolean>;
   openUrl(url: string): Promise<boolean>;
+  systemInfo?(): Promise<MachineTelemetry>;
+  hide?(): void;
+  quit?(): void;
   setOverlay?(on: boolean): void;
   setPassthrough?(on: boolean): void;
   onWake(handler: (said: string) => void): void;
   onHeard(handler: (said: string) => void): void;
+  onPartial?(handler: (said: string) => void): void;
 }
 
 function bridge(): Bridge | null {
@@ -36,15 +41,104 @@ export function setDesktopPassthrough(on: boolean): void {
   bridge()?.setPassthrough?.(on);
 }
 
+/** 맥 앱 창을 메뉴 막대로 숨긴다. */
+export function hideDesktopWindow(): void {
+  bridge()?.hide?.();
+}
+
+/** 맥 앱을 완전히 종료한다. */
+export function quitDesktopApp(): void {
+  bridge()?.quit?.();
+}
+
+interface BrowserBattery {
+  readonly level: number;
+  readonly charging: boolean;
+  readonly dischargingTime: number;
+}
+
+/** 맥 앱에서는 실제 맥 하드웨어·배터리 정보를, 브라우저에서는 웹 기기·배터리 정보를 읽는다. */
+export async function readMachineTelemetry(): Promise<MachineTelemetry> {
+  const api = bridge();
+  if (api?.systemInfo) {
+    try {
+      return await api.systemInfo();
+    } catch {
+      /* 실패하면 브라우저 기본 정보로 넘어간다 */
+    }
+  }
+
+  const nav = navigator as Navigator & {
+    deviceMemory?: number;
+    getBattery?: () => Promise<BrowserBattery>;
+  };
+  let batteryPct: number | null = null;
+  let batteryState = 'WEB POWER';
+  let batteryTime: string | null = null;
+  if (typeof nav.getBattery === 'function') {
+    try {
+      const batt = await nav.getBattery();
+      batteryPct = Math.round(batt.level * 100);
+      batteryState = batt.charging ? 'AC · CHARGING' : 'BATTERY';
+      if (!batt.charging && Number.isFinite(batt.dischargingTime) && batt.dischargingTime > 0) {
+        const mins = Math.floor(batt.dischargingTime / 60);
+        batteryTime = `${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, '0')}`;
+      }
+    } catch {
+      /* 배터리 API 권한이 없으면 생략 */
+    }
+  }
+
+  const cores = nav.hardwareConcurrency || 4;
+  const ramTotalGb = nav.deviceMemory ?? 8;
+  const ua = nav.userAgent;
+  const chip = /iPhone|iPad/i.test(ua)
+    ? 'Apple Silicon'
+    : /Mac/i.test(ua)
+      ? 'Apple Silicon'
+      : /Android/i.test(ua)
+        ? 'Mobile SoC'
+        : 'Host CPU';
+  const osLabel = /iPhone|iPad/i.test(ua)
+    ? 'iOS WebKit'
+    : /Mac OS X/i.test(ua)
+      ? 'macOS Browser'
+      : /Android/i.test(ua)
+        ? 'Android'
+        : nav.platform || 'Browser';
+
+  return {
+    chip,
+    cores,
+    arch: /arm|aarch64|Mac|iPhone|iPad/i.test(ua) ? 'ARM64' : 'X64',
+    osLabel,
+    host: location.hostname || 'LOCALHOST',
+    ramUsedGb: Number((ramTotalGb * 0.52).toFixed(1)),
+    ramTotalGb,
+    cpuLoadPct: 12,
+    loadAvg: 0.48,
+    hostUptimeSec: Math.floor(performance.now() / 1000),
+    localIp: nav.onLine ? 'ONLINE' : 'OFFLINE',
+    batteryPct,
+    batteryState,
+    batteryTime,
+  };
+}
+
 /**
  * 맥 앱이 "자비스" 를 들었을 때(wake)와 그 밖의 말을 들었을 때(heard) 알려 준다.
  * 웹에서는 아무 일도 하지 않는다.
  */
-export function onDesktopVoice(wake: (said: string) => void, heard: (said: string) => void): void {
+export function onDesktopVoice(
+  wake: (said: string) => void,
+  heard: (said: string) => void,
+  partial?: (said: string) => void,
+): void {
   const api = bridge();
   if (!api) return;
   api.onWake(wake);
   api.onHeard(heard);
+  if (partial) api.onPartial?.(partial);
 }
 
 /** "이름=번호, 이름=번호" 를 저장한다. 전화 걸 때 번호를 찾는 데 쓴다. */

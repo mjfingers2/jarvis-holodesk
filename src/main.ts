@@ -32,7 +32,7 @@ import { measure, type Size } from './core/measure';
 import { measureBody, MATERIALS, type Body } from './core/volume';
 import { measureMotion, sampleHand, type HandSample, type Motion } from './core/telemetry';
 import { hearClap, hushClaps, noClaps, type ClapState } from './core/clap';
-import { buildCornerHud } from './core/cornerHud';
+import { buildCornerHud, type MachineTelemetry } from './core/cornerHud';
 import { pickSharpestFrame, readLight, type Light } from './core/imagestats';
 import { extractObject, type DepthMap } from './core/silhouette';
 import { createSmoother, smoothFace, smoothHands } from './core/smooth';
@@ -50,8 +50,11 @@ import { createMicMeter, type MicMeter } from './vision/mic';
 import { loadWeather, type Weather } from './weather';
 import { askJarvis, hasKey, setKey } from './ask';
 import {
+  hideDesktopWindow,
   isDesktop,
   onDesktopVoice,
+  quitDesktopApp,
+  readMachineTelemetry,
   runJob,
   saveContacts,
   setDesktopOverlay,
@@ -102,6 +105,17 @@ const cornerBL = el('cornerBL');
 const cornerBR = el('cornerBR');
 const railL = el('railL');
 const railR = el('railR');
+const hudTopCenter = el('hudTopCenter');
+const hudBottomCenter = el('hudBottomCenter');
+const gridNW = el('gridNW');
+const gridNE = el('gridNE');
+const gridSW = el('gridSW');
+const gridSE = el('gridSE');
+const centerTop = el('centerTop');
+const centerMaker = el('centerMaker');
+const centerSub = el('centerSub');
+const standbyHideBtn = el<HTMLButtonElement>('standbyHideBtn');
+const standbyQuitBtn = el<HTMLButtonElement>('standbyQuitBtn');
 const hud = el('hud');
 const statusLabel = el('status');
 const clock = el('clock');
@@ -141,9 +155,13 @@ let clapState: ClapState = noClaps();
 let clapTimer = 0;
 let wokeAt = 0;
 let cornerTimer = 0;
+let machineTimer = 0;
 let identityTimer = 0;
 let hideStageTimer = 0;
 let passthroughOn: boolean | null = null;
+let machineInfo: MachineTelemetry | null = null;
+/** 자비스가 말한 직후 잔향이 마이크로 되들어오는 시간(ms) */
+let ignoreMicUntil = 0;
 let camera: Camera | null = null;
 let hands: HandReader | null = null;
 let faces: FaceReader | null = null;
@@ -256,10 +274,22 @@ onDesktopVoice(
       answerCall();
     }
     const rest = said.replace(/자비스|쟈비스|자비쓰|jarvis/gi, '').trim();
-    if (rest.length > 1) window.setTimeout(() => onHeard(rest), 900);
+    if (rest.length > 1) window.setTimeout(() => onHeard(rest, false), 900);
   },
   (said) => {
-    if (awake) onHeard(said);
+    if (!awake) {
+      const sq = said.toLowerCase().replace(/\s+/g, '');
+      if (['꺼줘', '종료', '끝내', '닫아'].some((w) => sq.includes(w))) {
+        quitDesktopApp();
+      }
+      return;
+    }
+    onHeard(said, true);
+  },
+  (partial) => {
+    if (awake && !voice.speaking() && performance.now() >= ignoreMicUntil) {
+      setHeard(`듣는 중: “${partial}”…`);
+    }
   },
 );
 
@@ -360,7 +390,7 @@ function flashIdentity(): void {
   identityTimer = window.setTimeout(dismissIdentity, 920);
 }
 
-/** 네 모서리와 양옆 가장자리의 파란 계기판 글자를 실시간으로 갱신한다. */
+/** 투명 화면 전체(상·중·하·좌·우·안쪽 섹터·정중앙 MJ KANG 표시)의 파란 글자를 갱신한다. */
 function renderCornerHud(): void {
   const now = new Date();
   const data = buildCornerHud({
@@ -373,17 +403,40 @@ function renderCornerHud(): void {
     weatherLabel: weather?.label ?? null,
     width: window.innerWidth,
     height: window.innerHeight,
+    dpr: window.devicePixelRatio || 1,
     desktop: isDesktop(),
+    machine: machineInfo,
   });
   cornerTL.textContent = data.topLeft.join('\n');
+  hudTopCenter.textContent = data.topCenter;
   cornerTR.textContent = data.topRight.join('\n');
   cornerBL.textContent = data.bottomLeft.join('\n');
+  hudBottomCenter.textContent = data.bottomCenter;
   cornerBR.textContent = data.bottomRight.join('\n');
   railL.textContent = data.leftRail.join('\n');
   railR.textContent = data.rightRail.join('\n');
+  gridNW.textContent = data.innerGrid[0];
+  gridNE.textContent = data.innerGrid[1];
+  gridSW.textContent = data.innerGrid[2];
+  gridSE.textContent = data.innerGrid[3];
+  centerTop.textContent = data.centerTop;
+  centerMaker.textContent = data.centerMaker;
+  centerSub.textContent = data.centerSub;
+}
+
+function refreshMachine(): void {
+  void readMachineTelemetry().then((info) => {
+    machineInfo = info;
+  });
 }
 
 function startCornerTicker(): void {
+  refreshMachine();
+  if (machineTimer === 0) {
+    machineTimer = window.setInterval(() => {
+      if (awake && hud.hidden) refreshMachine();
+    }, 3000);
+  }
   if (cornerTimer !== 0) return;
   renderCornerHud();
   cornerTimer = window.setInterval(() => {
@@ -422,14 +475,19 @@ if (isDesktop()) {
 function startEars(): void {
   if (!releaseScreen) releaseScreen = keepScreenAwake();
   if (stopNativeEars) return;
+  if (isDesktop()) {
+    // 맥 앱은 전용 음성 인식기(jarvis-listen)가 계속 듣고 있으므로 깨지는 웹 인식기를 겹쳐 켜지 않는다.
+    setHeard('듣는 중… “자비스” 하고 부르거나 박수 두 번.');
+    return;
+  }
   if (isNativeApp()) {
     setHeard('듣는 중… “자비스” 하고 부르거나 박수 두 번.');
-    void startNativeListening(onHeard).then((stop) => {
+    void startNativeListening((said) => onHeard(said, true)).then((stop) => {
       stopNativeEars = stop;
       if (!stop) setHeard('음성 인식 권한이 없어요. 아래 칸에 적거나 단추를 누르세요.');
     });
   } else if (voice.supported) {
-    voice.listen(onHeard);
+    voice.listen((said) => onHeard(said, true));
     setHeard('듣고 있어요… “자비스” 하고 부르거나 박수 두 번.');
   } else {
     setHeard('이 브라우저는 음성 인식이 없어요. 박수 두 번으로 부르거나, 아래 칸에 적으세요.');
@@ -449,6 +507,7 @@ function startClapEars(): void {
       const now = performance.now();
       // 자비스가 말하는 동안에는 제 목소리를 박수로 오해하지 않게 귀를 막는다.
       if (voice.speaking()) {
+        ignoreMicUntil = now + 450;
         clapState = hushClaps(clapState, now, 400);
         return;
       }
@@ -959,10 +1018,39 @@ function moodNow(): Mood {
   };
 }
 
-function onHeard(said: string): void {
-  setHeard(`들었어요: “${said.trim()}”`);
+function onHeard(said: string, fromMic = false): void {
+  const trimmed = said.trim();
+  if (trimmed === '') return;
+  const squished = trimmed.toLowerCase().replace(/\s+/g, '');
+
+  // 자비스가 말하고 있는 동안 스피커 소리가 마이크로 되들어와 헛대답하지 않게 막는다.
+  // 단, "꺼줘 / 종료 / 그만 / 숨어" 같은 중지 명령은 말하는 도중에도 바로 받아들인다.
+  if (fromMic && (voice.speaking() || performance.now() < ignoreMicUntil)) {
+    const urgent = ['꺼줘', '꺼라', '종료', '끝내', '그만', '조용', '멈춰', '숨어', '닫아'].some((w) =>
+      squished.includes(w),
+    );
+    if (!urgent) return;
+  }
+
+  setHeard(`들었어요: “${trimmed}”`);
   lastHeardAt = performance.now();
-  const reaction = react(said, moodNow(), Math.random());
+
+  // 배터리·맥 상태 질문은 실제 읽어 온 하드웨어 정보로 즉시 대답한다.
+  if (['배터리', '충전', '맥정보', '맥상태', '컴퓨터사양', '시스템상태', '메모리얼마'].some((w) => squished.includes(w))) {
+    const m = machineInfo;
+    if (m) {
+      const batt =
+        m.batteryPct !== null
+          ? `배터리는 ${m.batteryPct}% (${m.batteryState})`
+          : `전원은 ${m.batteryState}`;
+      speak(
+        `현재 ${m.chip} ${m.cores}코어(${m.osLabel}) 시스템이며, 메모리는 ${m.ramTotalGb}기가 중 ${m.ramUsedGb}기가 사용 중, ${batt} 상태입니다.`,
+      );
+      return;
+    }
+  }
+
+  const reaction = react(trimmed, moodNow(), Math.random());
 
   switch (reaction.kind) {
     case 'none':
@@ -1029,10 +1117,59 @@ async function askAndSpeak(question: string, withScreen: boolean): Promise<void>
 /** 한 마디 말하고 자막도 띄운다. */
 function speak(line: string): void {
   if (line === '') return;
+  ignoreMicUntil = performance.now() + 500;
   if (hud.hidden) standbyLine.textContent = line;
   else showToast(line);
   voice.say(line);
 }
+
+/** 웹 브라우저에서 자비스를 완전히 재워 처음 깨우기 화면으로 돌려보낸다. */
+function sleepJarvis(): void {
+  if (camera) closeHolodesk();
+  awake = false;
+  voice.stop();
+  stopNativeEars?.();
+  stopNativeEars = null;
+  releaseScreen?.();
+  releaseScreen = null;
+  if (roomCam) stopCamera(room);
+  roomCam = null;
+  room.hidden = true;
+  roomTint.hidden = true;
+  window.clearInterval(clapTimer);
+  clapTimer = 0;
+  window.clearInterval(cornerTimer);
+  cornerTimer = 0;
+  window.clearInterval(machineTimer);
+  machineTimer = 0;
+  mic?.close();
+  mic = null;
+  standby.hidden = true;
+  standby.classList.add('hushed');
+  boot.classList.remove('clear', 'calling', 'gone');
+  bootStage.hidden = false;
+  bootStage.classList.remove('in', 'away');
+  bootStart.hidden = false;
+  bootStart.disabled = false;
+  bootStart.textContent = '자비스 깨우기';
+  bootNote.hidden = false;
+  bootLine.textContent = '시작하려면 아래를 누르세요';
+  syncDesktopSurface();
+}
+
+standbyHideBtn.addEventListener('click', () => {
+  if (isDesktop()) hideDesktopWindow();
+  else sleepJarvis();
+});
+standbyQuitBtn.addEventListener('click', () => {
+  if (isDesktop()) quitDesktopApp();
+  else sleepJarvis();
+});
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && awake && hud.hidden) {
+    if (isDesktop()) hideDesktopWindow();
+  }
+});
 
 sayForm.addEventListener('submit', (event) => {
   event.preventDefault();
@@ -1085,6 +1222,8 @@ window.addEventListener('pagehide', () => {
   clapTimer = 0;
   window.clearInterval(cornerTimer);
   cornerTimer = 0;
+  window.clearInterval(machineTimer);
+  machineTimer = 0;
   mic?.close();
   mic = null;
   releaseScreen?.();
@@ -1128,6 +1267,16 @@ function run(intent: Intent): void {
     case 'close':
       if (camera) closeHolodesk();
       else speak('홀로데스크는 이미 닫아 두었습니다. 저는 계속 대기하고 있겠습니다.');
+      return;
+    case 'hide':
+      say('hide');
+      if (isDesktop()) window.setTimeout(hideDesktopWindow, 550);
+      else window.setTimeout(sleepJarvis, 550);
+      return;
+    case 'quit':
+      say('quit');
+      if (isDesktop()) window.setTimeout(quitDesktopApp, 650);
+      else window.setTimeout(sleepJarvis, 650);
       return;
     case 'scan':
       startScan();
