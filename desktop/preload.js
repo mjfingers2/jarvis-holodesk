@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld('jarvis', {
   systemInfo: () => ipcRenderer.invoke('jarvis:systemInfo'),
   ready: () => ipcRenderer.send('jarvis:ready'),
   hide: () => ipcRenderer.send('jarvis:hide'),
-  quit: () => ipcRenderer.send('jarvis:quit'),
+  quit: (reason) => ipcRenderer.send('jarvis:quit', String(reason ?? '')),
   setSpeaking: (on) => ipcRenderer.send('jarvis:speaking', Boolean(on)),
   setOverlay: (on) => ipcRenderer.send('jarvis:setOverlay', Boolean(on)),
   setPassthrough: (on) => ipcRenderer.send('jarvis:setPassthrough', Boolean(on)),

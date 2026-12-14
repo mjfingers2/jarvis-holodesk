@@ -23,6 +23,10 @@ while :; do
     continue
   fi
 
+  # 앱이 막 꺼진 직후에 남은 소리로 다시 켜지 않도록 잠깐 쉰다
+  sleep 3
+  if app_running; then continue; fi
+
   "$LISTEN" "$TAG" 2>/dev/null | while IFS= read -r line; do
     # (아래 고리는 소리가 들어올 때만 돈다 — 조용할 때를 위해 따로 지킴이를 둔다)
     # 그 사이에 사용자가 직접 앱을 켰으면 마이크를 돌려준다
@@ -39,8 +43,10 @@ while :; do
       *자비스*|*쟈비스*|*자비쓰*|*저비스*|*차비스*|*[Jj]arvis*) ;;
       *) continue ;;
     esac
-    open -a "$APP_PATH" --args --woke-by-voice
+    # 마이크를 먼저 놓고 나서 앱을 띄운다 — 둘이 동시에 마이크를 잡으면
+    # 앱 쪽 음성 인식이 시작되지 못해 "말해도 아무 반응이 없는" 상태가 된다.
     pkill -f "jarvis-listen $TAG"
+    open -a "$APP_PATH" --args --woke-by-voice
     break
   done &
   loop=$!
@@ -56,6 +62,6 @@ while :; do
   done
   wait "$loop" 2>/dev/null
 
-  # 방금 띄웠으면 앱이 뜰 때까지 조금 기다렸다가 다시 본다
-  sleep 4
+  # 방금 띄웠으면 앱이 켜지고 인사까지 끝낼 때까지 넉넉히 기다린다
+  sleep 8
 done

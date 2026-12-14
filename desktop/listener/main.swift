@@ -28,6 +28,10 @@ var clapValley: Double? = nil
 var clapFirstAt: TimeInterval? = nil
 /// 짝이든 아니든 마지막으로 소리가 튄 시각 (앞자락이 조용했는지 따질 때 쓴다)
 var clapLastBurstAt: TimeInterval? = nil
+/// 지금 솟아 있는 소리가 시작된 시각
+var clapUpSince: TimeInterval? = nil
+/// 박수 한 번이 이보다 오래 이어지면 박수가 아니다 (말소리 "자-비-스" 는 600ms 이어진다)
+let clapMaxBurst = 120.0
 var clapMuteUntil: TimeInterval = 0
 /// 두 박수 사이 최대 간격
 let clapMaxGap = 800.0
@@ -159,10 +163,12 @@ func feedClapBuffer(_ buffer: AVAudioPCMBuffer) {
     let rate = level > prevFloor ? (clapUp ? 0.008 : 0.025) : 0.25
     let floor = prevFloor + (level - prevFloor) * rate
     clapFloor = floor
-    let high = level > floor + 12.0 && level > 26.0
+    // core/clap.ts 의 RISE(16)·LOUD(58) 와 같은 값 — 자판·문 소리에 앱이 꺼지지 않게 한다
+    let high = level > floor + 16.0 && level > 58.0
 
     if now < clapMuteUntil {
         if high && !clapUp { clapLastBurstAt = now }
+        clapUpSince = high ? (clapUp ? clapUpSince : now) : nil
         clapUp = high
         clapPeak = high ? level : 0
         clapValley = nil
@@ -182,6 +188,7 @@ func feedClapBuffer(_ buffer: AVAudioPCMBuffer) {
             clapUp = true
             clapPeak = level
             clapValley = nil
+            clapUpSince = now
             let gap = clapFirstAt == nil ? -1.0 : now - (clapFirstAt ?? 0)
             if gap >= 85.0 && gap <= clapMaxGap {
                 doubled = true
@@ -203,6 +210,11 @@ func feedClapBuffer(_ buffer: AVAudioPCMBuffer) {
             clapUp = false
             clapPeak = 0
             clapValley = level
+        }
+        if !clapUp {
+            // 길게 이어진 소리는 박수가 아니다 — 세어 둔 첫 박수를 지운다
+            if let since = clapUpSince, now - since > clapMaxBurst { clapFirstAt = nil }
+            clapUpSince = nil
         }
     }
 

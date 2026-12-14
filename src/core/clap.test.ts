@@ -99,6 +99,30 @@ describe('hearClap', () => {
     expect(hits.length).toBe(1);
   });
 
+  it('아주 조용한 방에서 나는 자판·문 소리처럼 작은 소리는 박수가 아니다', () => {
+    // 기준선이 8 까지 내려간 방에서 45 짜리 소리가 두 번 나도(기준선보다 한참 솟아도) 박수는 아니다
+    const silent = Array.from({ length: 40 }, () => 8);
+    const click = [45, 30];
+    expect(play([...silent, ...click, ...silent.slice(0, 19), ...click, ...silent.slice(0, 10)])).toEqual([]);
+  });
+
+  it('진짜 박수 두 번 소리는 그대로 잡아낸다 — 실제로 잰 소리 세기 흐름', () => {
+    // 같은 방법으로 잰 박수 파일: 한 번이 3칸(≈48ms)만 솟았다가 바닥으로 떨어진다.
+    const clapBurst = [89, 84, 49];
+    const hits = play([...room(18), ...clapBurst, ...room(17), ...clapBurst, ...room(20)]);
+    expect(hits.length).toBe(1);
+  });
+
+  it('사람 말소리("자비스")는 박수 두 번이 아니다 — 실제로 잰 소리 세기 흐름', () => {
+    // 2026-12-14 맥 앱이 제 목소리를 박수로 듣고 혼자 꺼지던 소리를 16ms 간격으로 잰 값.
+    // 말소리는 음절마다 오르내리지만 600ms 동안 바닥까지 안 내려온다.
+    const speech = [
+      58, 65, 65, 70, 80, 82, 83, 82, 81, 65, 55, 78, 80, 80, 80, 79, 77, 73, 71, 64, 64, 59, 56,
+      57, 57, 57, 58, 60, 77, 79, 78, 76, 76, 75, 74, 73, 71, 64, 47,
+    ];
+    expect(play([...room(30), ...speech, ...room(30)])).toEqual([]);
+  });
+
   it('입을 막아 두면 박수를 쳐도 안 불린다', () => {
     const hushed = hushClaps(noClaps(), 0, 5000);
     expect(play([...room(20), ...CLAP, ...room(19), ...CLAP, ...room(10)], hushed)).toEqual([]);

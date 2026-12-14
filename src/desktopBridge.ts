@@ -16,7 +16,7 @@ interface Bridge {
   systemInfo?(): Promise<MachineTelemetry>;
   ready?(): void;
   hide?(): void;
-  quit?(): void;
+  quit?(reason?: string): void;
   setSpeaking?(on: boolean): void;
   setOverlay?(on: boolean): void;
   setPassthrough?(on: boolean): void;
@@ -54,9 +54,9 @@ export function hideDesktopWindow(): void {
   bridge()?.hide?.();
 }
 
-/** 맥 앱을 완전히 종료한다. */
-export function quitDesktopApp(): void {
-  bridge()?.quit?.();
+/** 맥 앱을 완전히 종료한다. @param reason 기록에 남길 이유 */
+export function quitDesktopApp(reason = ''): void {
+  bridge()?.quit?.(reason);
 }
 
 /** 자비스가 말하는 동안 맥 백그라운드 마이크가 자기 목소리를 받아적지 않게 알린다. */

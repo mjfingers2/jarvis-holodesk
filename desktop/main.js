@@ -2,7 +2,7 @@
 // 늘 귀를 열어 두고 "자비스" 가 들리면 창을 앞으로 데려온다.
 import { app, BrowserWindow, Menu, Tray, nativeImage, screen, shell, systemPreferences, ipcMain } from 'electron';
 import { spawn, execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,23 @@ import { installWakeAgent, removeWakeAgent, wakeAgentInstalled } from './wakeAge
 import { transcribePcm16kBase64, warmupStt } from './stt.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+/* ───────── 기록 ─────────
+ * 무엇을 듣고 왜 켜지고 꺼졌는지 남긴다. 내 맥 안에만 쌓이고, 켤 때마다 새로 쓴다.
+ * 자리: ~/Library/Logs/jarvis-app.log */
+const logFile = join(os.homedir(), 'Library', 'Logs', 'jarvis-app.log');
+try {
+  writeFileSync(logFile, `# JARVIS ${new Date().toISOString()} 시작\n`);
+} catch {
+  /* 기록을 못 남겨도 앱은 돈다 */
+}
+function log(line) {
+  try {
+    appendFileSync(logFile, `${new Date().toLocaleTimeString('ko-KR', { hour12: false })} ${line}\n`);
+  } catch {
+    /* 기록 실패는 무시 */
+  }
+}
 const distRoot = join(here, '..', 'dist');
 const devUrl = process.env['JARVIS_DEV_URL'];
 
@@ -133,13 +150,15 @@ ipcMain.on('jarvis:ready', () => {
 ipcMain.on('jarvis:hide', () => {
   window?.hide();
 });
-ipcMain.on('jarvis:quit', () => {
+ipcMain.on('jarvis:quit', (_event, reason) => {
+  log(`끝내기 요청 (${String(reason ?? '이유 없음')})`);
   quitAppNow();
 });
 ipcMain.on('jarvis:speaking', (_event, on) => {
   const active = Boolean(on);
   jarvisSpeaking = active;
-  if (!active) muteEchoUntil = Date.now() + 450;
+  // 말이 끝난 직후의 꼬리(울림·숨소리)까지 제 소리로 치고 무시한다
+  if (!active) muteEchoUntil = Date.now() + 1200;
 });
 
 ipcMain.handle('jarvis:openApp', (_event, name) => runCommand('open', ['-a', name]));
@@ -180,7 +199,9 @@ function startListening() {
   const binary = listenerPath();
   if (!binary) return;
 
+  log(`listener 켬 ${binary}`);
   listener = spawn(binary, [], { stdio: ['ignore', 'pipe', 'pipe'] });
+  listener.stderr?.on('data', (chunk) => log(`listener 오류글 ${String(chunk).trim().slice(0, 200)}`));
   let buffer = '';
   listener.stdout.on('data', (chunk) => {
     buffer += String(chunk);
@@ -188,7 +209,8 @@ function startListening() {
     buffer = lines.pop() ?? '';
     for (const line of lines) handleHeard(line.trim());
   });
-  listener.on('exit', () => {
+  listener.on('exit', (code, signal) => {
+    log(`listener 꺼짐 code=${code} signal=${signal}`);
     listener = null;
     // 끊기면 잠시 뒤 다시 붙는다 (권한 거절이면 조용히 포기)
     if (listening) setTimeout(startListening, 4000);
@@ -224,6 +246,7 @@ function handleHeard(line) {
   const echoing = jarvisSpeaking || Date.now() < muteEchoUntil;
 
   if (message.clap === true) {
+    log(`박수 두 번 들림 (말하는 중=${echoing})`);
     if (echoing || !window) return;
     if (!window.isVisible()) window.show();
     window.focus();
@@ -232,6 +255,7 @@ function handleHeard(line) {
   }
 
   if (message.vad === 'start') {
+    log('말소리 시작');
     if (!echoing && window?.isVisible()) {
       window.webContents.send('jarvis:partial', '말씀 듣는 중');
     }
@@ -241,8 +265,14 @@ function handleHeard(line) {
   if (typeof message.pcm16k === 'string') {
     if (echoing) return;
     void transcribePcm16kBase64(message.pcm16k).then((text) => {
+      log(`받아적음(Whisper) "${text}"`);
       if (text && !jarvisSpeaking) dispatchFinalSaid(text);
     });
+    return;
+  }
+
+  if (typeof message.error === 'string' || typeof message.mic === 'string' || message.ready === true) {
+    log(`listener 상태 ${line}`);
     return;
   }
 
@@ -251,13 +281,16 @@ function handleHeard(line) {
   if (said === '') return;
 
   if (!message.final) {
+    log(`듣는 중 "${said}"`);
     if (!echoing && window?.isVisible()) window.webContents.send('jarvis:partial', said);
     return;
   }
+  log(`알아들음 "${said}" (말하는 중=${echoing})`);
   dispatchFinalSaid(said);
 }
 
 function wake(said) {
+  log(`깨우기 "${said}"`);
   if (!window) return;
   if (!window.isVisible()) window.show();
   window.focus();
@@ -436,7 +469,9 @@ app.whenReady().then(async () => {
   // 권한 창은 창 띄우는 것을 막지 않게 뒤에서 돌린다 (이미 허락돼 있으면 아무 일도 안 한다).
   void askForMedia();
   await createWindow();
-  startListening();
+  // 목소리로 켜진 경우엔 배경 지킴이가 마이크를 완전히 놓을 틈을 주고 듣기 시작한다.
+  if (wokeByVoice) setTimeout(startListening, 600);
+  else startListening();
   // 앱이 꺼져 있을 때도 불리게 — 로그인 때마다 도는 배경 지킴이를 등록/갱신한다.
   if (app.isPackaged) {
     void installWakeAgent(app.getAppPath(), appBundlePath()).then((ok) => {

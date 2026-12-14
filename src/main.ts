@@ -298,7 +298,7 @@ onDesktopVoice(
     if (!awake) {
       const sq = said.toLowerCase().replace(/\s+/g, '');
       if (['꺼줘', '종료', '끝내', '닫아'].some((w) => sq.includes(w))) {
-        quitDesktopApp();
+        quitDesktopApp(`말: ${said}`);
       }
       return;
     }
@@ -539,11 +539,15 @@ function triggerClapCall(): void {
     void runBoot();
     return;
   }
-  // 맥 앱에서는 박수가 스위치다 — 떠 있을 때 또 치면 닫고 배경 지킴이에게 귀를 넘긴다.
+  // 맥 앱에서는 박수가 스위치다 — 떠 있을 때 또 치면 화면을 치운다.
+  // 완전히 끝내지 않고 숨기는 이유: 박수를 잘못 들었을 때 앱이 죽어 버리면 되살아나는 데 몇 초가 걸리지만,
+  // 숨긴 것은 "자비스" 한 마디에 그 자리에서 다시 뜬다. 완전 종료는 "자비스 꺼줘" 나 ✕ 종료 로 한다.
+  // 켜지자마자(5초 안)는 안 치운다 — 켤 때 난 소리나 제 깨어나는 소리에 바로 사라지지 않게.
   if (isDesktop()) {
-    setHeard('박수 두 번 — 자비스 닫기');
+    if (performance.now() - wokeAt < 5000) return;
+    setHeard('박수 두 번 — 화면 치움');
     playSweep();
-    window.setTimeout(quitDesktopApp, 220);
+    window.setTimeout(hideDesktopWindow, 220);
     return;
   }
   setHeard('박수 두 번 — 자비스 호출');
@@ -563,6 +567,8 @@ function startClapEars(): void {
         clapState = hushClaps(clapState, now, 450);
         return;
       }
+      // 맥 앱에서는 맥 listener 가 박수를 판단한다 — 두 귀가 같은 소리를 두 번 세지 않게.
+      if (isDesktop()) return;
       const read = hearClap(clapState, meter.level(), now);
       clapState = read.state;
       if (read.doubled) {
@@ -1214,7 +1220,7 @@ standbyHideBtn.addEventListener('click', () => {
   else sleepJarvis();
 });
 standbyQuitBtn.addEventListener('click', () => {
-  if (isDesktop()) quitDesktopApp();
+  if (isDesktop()) quitDesktopApp('종료 단추');
   else sleepJarvis();
 });
 window.addEventListener('keydown', (event) => {
@@ -1327,7 +1333,7 @@ function run(intent: Intent): void {
       return;
     case 'quit':
       say('quit');
-      if (isDesktop()) window.setTimeout(quitDesktopApp, 650);
+      if (isDesktop()) window.setTimeout(() => quitDesktopApp('명령: 끄기'), 650);
       else window.setTimeout(sleepJarvis, 650);
       return;
     case 'scan':
