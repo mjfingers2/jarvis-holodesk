@@ -41,6 +41,10 @@ let listener = null;
 let listening = true;
 let jarvisSpeaking = false;
 let muteEchoUntil = 0;
+/** 지금 듣고 있는 한 마디의 어느 조각이라도 자비스가 말하는 중에 들렸는가 */
+let utteranceEchoed = false;
+/** 자비스가 말하는 도중에도 받아들이는 중지 명령 */
+const URGENT_WORDS = ['꺼줘', '꺼라', '종료', '끝내', '그만', '조용', '멈춰', '숨어', '닫아'];
 let wakeAgentOn = wakeAgentInstalled();
 /** 지킴이가 "자비스" 를 듣고 띄운 것이면 켜지자마자 바로 대기 모드로 간다 */
 const wokeByVoice = process.argv.includes('--woke-by-voice');
@@ -156,9 +160,11 @@ ipcMain.on('jarvis:quit', (_event, reason) => {
 });
 ipcMain.on('jarvis:speaking', (_event, on) => {
   const active = Boolean(on);
+  if (active !== jarvisSpeaking) log(active ? '자비스 말 시작' : '자비스 말 끝');
   jarvisSpeaking = active;
-  // 말이 끝난 직후의 꼬리(울림·숨소리)까지 제 소리로 치고 무시한다
-  if (!active) muteEchoUntil = Date.now() + 1200;
+  // 말이 끝난 직후의 꼬리(울림·숨소리)까지 제 소리로 치고 무시한다.
+  // 인식 결과는 소리보다 1~2초 늦게 오므로 그만큼 넉넉히 둔다.
+  if (!active) muteEchoUntil = Date.now() + 2200;
 });
 
 ipcMain.handle('jarvis:openApp', (_event, name) => runCommand('open', ['-a', name]));
@@ -173,10 +179,27 @@ ipcMain.handle('jarvis:openUrl', async (_event, url) => {
 ipcMain.handle('jarvis:call', (_event, number, video) =>
   runCommand('open', [video ? `facetime://${number}` : `facetime-audio://${number}`]),
 );
+/**
+ * 부르면 어떤 앱 창보다도 위로 올라온다.
+ * 'floating' 단계는 다른 앱의 떠 있는 창·전체 화면 앱 밑에 깔리고, 앱을 앞으로 데려오지 않고
+ * show() 만 하면 지금 쓰던 앱 창 뒤에 숨는다 — 그래서 단계를 올리고 앱 자체를 앞으로 끌어온다.
+ */
+function bringToFront() {
+  if (!window) return;
+  window.setAlwaysOnTop(true, 'screen-saver');
+  window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (!window.isVisible()) window.show();
+  app.focus({ steal: true });
+  window.moveTop();
+  window.focus();
+}
+
 ipcMain.on('jarvis:setOverlay', (_event, on) => {
   if (!window) return;
   const overlay = Boolean(on);
-  window.setAlwaysOnTop(overlay, overlay ? 'floating' : 'normal');
+  // 대기 화면(모서리 HUD)은 가운데를 클릭이 통과하므로 늘 맨 위에 둬도 일을 막지 않는다.
+  window.setAlwaysOnTop(overlay, overlay ? 'screen-saver' : 'normal');
+  window.setVisibleOnAllWorkspaces(overlay, { visibleOnFullScreen: overlay });
   if (!overlay) window.setIgnoreMouseEvents(false);
 });
 ipcMain.on('jarvis:setPassthrough', (_event, on) => {
@@ -221,6 +244,11 @@ function dispatchFinalSaid(raw) {
   const said = String(raw ?? '').trim();
   if (said === '') return;
   const squished = said.toLowerCase().replace(/\s+/g, '');
+  // "스"·"음" 같은 한 글자 조각은 잡음이다 — 여기에 10초짜리 대답을 하면 그동안 진짜 말을 못 듣는다
+  if (squished.length < 2) {
+    log(`한 글자 조각이라 무시 "${said}"`);
+    return;
+  }
   const woke = WAKE_WORDS.some((word) => squished.includes(word));
   const wantsOff = ['꺼줘', '꺼라', '종료', '끝내', '그만', '잘자', '숨어', '닫아'].some((w) =>
     squished.includes(w),
@@ -252,8 +280,13 @@ function handleHeard(line) {
   if (message.clap === true) {
     log(`박수 두 번 들림 (말하는 중=${echoing})`);
     if (echoing || !window) return;
-    if (!window.isVisible()) window.show();
-    window.focus();
+    // 박수는 스위치다. 화면이 숨어 있으면 "부르기" 로 보낸다 — 그냥 'jarvis:clap' 을 보내면
+    // 화면 쪽은 자기가 떠 있다고 여겨 꺼내자마자 0.2초 만에 다시 치워 버린다.
+    if (!window.isVisible()) {
+      wake('');
+      return;
+    }
+    bringToFront();
     window.webContents.send('jarvis:clap');
     return;
   }
@@ -282,6 +315,11 @@ function handleHeard(line) {
     return;
   }
 
+  if (typeof message.note === 'string') {
+    log(`listener ${message.note}`);
+    return;
+  }
+
   if (typeof message.error === 'string' || typeof message.mic === 'string' || message.ready === true) {
     log(`listener 상태 ${line}`);
     return;
@@ -292,11 +330,18 @@ function handleHeard(line) {
   if (said === '') return;
 
   if (!message.final) {
+    if (echoing) utteranceEchoed = true;
     log(`듣는 중 "${said}"`);
     if (!echoing && window?.isVisible()) window.webContents.send('jarvis:partial', said);
     return;
   }
-  log(`알아들음 "${said}" (말하는 중=${echoing})`);
+  // 인식은 소리보다 1초쯤 늦게 끝난다 — 자비스 말이 끝난 뒤 도착한 확정이라도
+  // 조각 하나라도 자비스가 말하는 중에 들렸으면 제 목소리다.
+  const ownVoice = echoing || utteranceEchoed;
+  utteranceEchoed = false;
+  log(`알아들음 "${said}" (말하는 중=${ownVoice})`);
+  const squished = said.replace(/\s+/g, '');
+  if (ownVoice && !URGENT_WORDS.some((w) => squished.includes(w))) return;
   dispatchFinalSaid(said);
 }
 
@@ -305,8 +350,7 @@ function wake(said) {
   if (!window) return;
   // 깨우면 반드시 인사가 나간다 — 그 인사를 제가 다시 받아적지 않게 미리 귀를 막는다
   muteEchoUntil = Date.now() + 2500;
-  if (!window.isVisible()) window.show();
-  window.focus();
+  bringToFront();
   window.webContents.send('jarvis:wake', said);
 }
 

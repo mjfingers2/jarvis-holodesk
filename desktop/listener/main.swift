@@ -7,7 +7,21 @@ import AVFoundation
 import Foundation
 import Speech
 
-let sessionSeconds = 50.0
+/// 애플 인식 묶음을 조용한 채로 오래 열어 두면 오류도 없이 귀가 먹는다
+/// (30~40초 뒤 "자비스" 를 아예 못 듣거나 9초 늦게 "스" 로 듣는다).
+/// 그래서 묶음은 늘 열어 두지 않고, 말소리가 시작되는 순간 새로 열어(앞자락 1.5초 포함)
+/// 말이 끝나면 닫는다. 아래는 그 말소리 문(gate)의 상태다.
+var talkFloor = 0.006
+var talkOn = false
+var talkLoudMs = 0.0
+var talkQuietMs = 0.0
+var talkStartedAt: TimeInterval = 0
+/// 이만큼 조용하면 말이 끝난 것으로 본다
+let talkEndQuietMs = 900.0
+/// 한 묶음 최대 길이 (계속 시끄러워도 이만큼마다 끊어서 알아듣는다)
+let talkMaxMs = 12000.0
+/// 이만큼 이어져야 말소리로 본다 (박수·자판 한 번에는 묶음을 열지 않는다)
+let talkOnsetMs = 60.0
 let silenceCommitSeconds = 0.95
 
 let engine = AVAudioEngine()
@@ -277,13 +291,24 @@ func stopSession() {
     request = nil
 }
 
-func commitCurrentAndRestart() {
+/// 아직 확정 안 된 말이 있으면 확정해서 내보낸다
+func commitPending() {
     let text = lastPartial.trimmingCharacters(in: .whitespacesAndNewlines)
     if !text.isEmpty && text != committedText {
         committedText = text
         emit(["text": text, "final": true])
     }
-    startSession()
+    lastPartial = ""
+}
+
+/// 말이 잠깐 멈췄다 — 지금까지를 확정하고, 아직 말하는 중이면 새 묶음으로 이어 듣는다
+func commitCurrentAndRestart() {
+    commitPending()
+    if talkOn {
+        startSession()
+    } else {
+        stopSession()
+    }
 }
 
 func scheduleSilenceCommit() {
@@ -293,14 +318,75 @@ func scheduleSilenceCommit() {
     }
 }
 
+/// 말소리가 끝났다 — 소리 넣기를 마치고 인식기가 마지막 결과를 내도록 기다린다
+func finishSession() {
+    guard let open = request else { return }
+    open.endAudio()
+    request = nil
+    let myId = sessionId
+    // 마지막 결과가 안 오면 들은 데까지 확정하고 닫는다
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+        guard myId == sessionId, !talkOn else { return }
+        commitPending()
+        stopSession()
+    }
+}
+
+/// 말소리 문: 말이 시작되면 묶음을 열고, 끝나면 닫는다 (오디오 스레드에서 불린다)
+func feedTalkGate(_ buffer: AVAudioPCMBuffer, sampleRate: Double) {
+    guard speechArmed, let channel = buffer.floatChannelData?[0] else { return }
+    let count = Int(buffer.frameLength)
+    if count == 0 || sampleRate <= 0 { return }
+    var sum: Float = 0
+    for i in 0..<count { sum += channel[i] * channel[i] }
+    let rms = Double(sqrt(sum / Float(count)))
+    let ms = Double(count) / sampleRate * 1000.0
+    let now = ProcessInfo.processInfo.systemUptime * 1000.0
+
+    if !talkOn {
+        talkFloor += (rms - talkFloor) * (rms > talkFloor ? 0.02 : 0.2)
+    }
+    let loud = rms > max(0.012, talkFloor * 2.6 + 0.006)
+
+    if !talkOn {
+        talkLoudMs = loud ? talkLoudMs + ms : 0
+        if talkLoudMs >= talkOnsetMs {
+            talkOn = true
+            talkQuietMs = 0
+            talkStartedAt = now
+            DispatchQueue.main.async {
+                // 새 말의 시작 — 앞 말이 덜 확정됐으면 먼저 내보내고, 같은 말 반복도 다시 받게 기억을 비운다
+                commitPending()
+                committedText = ""
+                startSession()
+            }
+        }
+    } else {
+        talkQuietMs = loud ? 0 : talkQuietMs + ms
+        if talkQuietMs >= talkEndQuietMs || now - talkStartedAt > talkMaxMs {
+            let tooLong = now - talkStartedAt > talkMaxMs
+            talkOn = tooLong
+            talkLoudMs = 0
+            if tooLong { talkStartedAt = now }
+            DispatchQueue.main.async {
+                if tooLong {
+                    commitCurrentAndRestart()
+                } else {
+                    finishSession()
+                }
+            }
+        }
+    }
+}
+
 func startSession() {
     guard speechArmed, let recognizer, recognizer.isAvailable else {
         return
     }
     stopSession()
     lastPartial = ""
-    // committedText 는 지우지 않는다 — 앞자락을 다시 들려주므로, 방금 알아들은 말을
-    // 새 묶음이 또 알아들어 두 번 보내는 것을 막는다.
+    // committedText 는 여기서 지우지 않는다 — 앞자락을 다시 들려주므로, 방금 알아들은 말을
+    // 새 묶음이 또 알아들어 두 번 보내는 것을 막는다 (새 말이 시작될 때 지운다).
     sessionStartedAt = Date()
 
     let fresh = SFSpeechAudioBufferRecognitionRequest()
@@ -308,12 +394,12 @@ func startSession() {
     if recognizer.supportsOnDeviceRecognition {
         fresh.requiresOnDeviceRecognition = true
     }
-    request = fresh
     // 묶음을 여는 사이 흘러간 소리부터 들려준다 (말 첫머리가 잘리지 않게)
     speechPreRollLock.lock()
     let warm = speechPreRoll
     speechPreRollLock.unlock()
     for buffer in warm { fresh.append(buffer) }
+    request = fresh
     sessionId += 1
     let myId = sessionId
 
@@ -331,38 +417,40 @@ func startSession() {
                     }
                     if result.isFinal {
                         silenceTimer?.invalidate()
-                        if said != committedText {
-                            committedText = said
-                            emit(["text": said, "final": true])
-                        }
-                        startSession()
+                        commitPending()
+                        if talkOn { startSession() } else { stopSession() }
                         return
                     }
+                } else if result.isFinal {
+                    if talkOn { startSession() } else { stopSession() }
+                    return
                 }
             }
             if let error {
-                let leftover = lastPartial.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !leftover.isEmpty && leftover != committedText {
-                    committedText = leftover
-                    emit(["text": leftover, "final": true])
-                }
-                if leftover.isEmpty {
+                let hadText = !lastPartial.isEmpty
+                commitPending()
+                let ns = error as NSError
+                let lived = Date().timeIntervalSince(sessionStartedAt)
+                // 열자마자(1초 안에) 죽는 것만 고장으로 센다 — 말소리가 없어 끝난 묶음은 고장이 아니다.
+                if !hadText && lived < 1.0 {
                     speechFailures += 1
                 } else {
                     speechFailures = 0
                 }
                 // 맥 받아쓰기(Dictation)가 꺼져 있으면 애플 음성 인식은 한 마디도 못 알아듣는다.
                 // 그대로 두면 귀가 먹은 채로 돌므로, 로컬 Whisper 로 귀를 넘긴다.
-                let ns = error as NSError
                 let disabled = ns.domain == "kLSRErrorDomain" && (ns.code == 201 || ns.code == 203)
-                if disabled || speechFailures >= 3 {
+                if disabled || speechFailures >= 5 {
                     emit(["error": "speech-off:\(ns.domain):\(ns.code)", "fallback": "whisper"])
                     speechArmed = false
                     stopSession()
                     return
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    startSession()
+                stopSession()
+                if talkOn {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        if talkOn && task == nil { startSession() }
+                    }
                 }
             }
         }
@@ -377,6 +465,7 @@ func startEngine() {
     input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
         request?.append(buffer)
         rememberPreRoll(buffer, sampleRate: rate)
+        feedTalkGate(buffer, sampleRate: rate)
         feedClapBuffer(buffer)
         feedVad16k(buffer, sampleRate: rate)
     }
@@ -390,14 +479,9 @@ func startEngine() {
     }
 }
 
-Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
-    guard speechArmed else { return }
-    // 인식기가 잠깐 없어서 묶음을 못 연 경우엔 바로 다시 켠다 (예전엔 50초를 기다렸다)
-    if task == nil {
-        startSession()
-        return
-    }
-    if lastPartial.isEmpty && Date().timeIntervalSince(sessionStartedAt) >= sessionSeconds {
+Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+    // 말하는 중인데 묶음이 없으면(인식기가 잠깐 없어서 못 연 경우) 다시 연다
+    if speechArmed && talkOn && task == nil {
         startSession()
     }
 }
@@ -415,7 +499,6 @@ AVCaptureDevice.requestAccess(for: .audio) { granted in
             recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ko-KR"))
             if recognizer != nil {
                 speechArmed = true
-                startSession()
                 emit(["ready": true])
             }
         } else {
@@ -425,7 +508,6 @@ AVCaptureDevice.requestAccess(for: .audio) { granted in
                     recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ko-KR"))
                     guard recognizer != nil else { return }
                     speechArmed = true
-                    startSession()
                     emit(["ready": true])
                 }
             }
