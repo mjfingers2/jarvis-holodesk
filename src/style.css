@@ -111,6 +111,14 @@ html.standby-clear body::before {
 #boot.calling {
   background: radial-gradient(circle at 50% 45%, rgba(6, 36, 62, 0.92) 0%, rgba(3, 12, 24, 0.74) 55%, rgba(2, 10, 20, 0.35) 100%);
 }
+/* 맥 앱은 투명 오버레이다 — 잠들어 있든 부르는 중이든 뒤의 내 화면을 검게 덮지 않는다 */
+.on-mac #boot {
+  background: transparent;
+}
+.on-mac #boot.calling {
+  background: radial-gradient(circle at 50% 45%, rgba(6, 36, 62, 0.5) 0%, rgba(3, 12, 24, 0.28) 52%, rgba(2, 10, 20, 0) 100%);
+}
+
 /* 큰 화면이 걷힌 대기 모드 — 가운데 원래 화면이 그대로 보이게 판을 완전히 비운다 */
 #boot.clear {
   background: transparent;

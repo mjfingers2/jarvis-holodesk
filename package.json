@@ -99,7 +99,8 @@
       "title": "JARVIS 홀로데스크"
     },
     "asarUnpack": [
-      "desktop/listener/jarvis-listen"
+      "desktop/listener/jarvis-listen",
+      "desktop/listener/wake-agent.sh"
     ],
     "win": {
       "icon": "build/icon-1024.png",

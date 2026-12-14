@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('jarvis', {
   call: (number, video) => ipcRenderer.invoke('jarvis:call', String(number), Boolean(video)),
   openUrl: (url) => ipcRenderer.invoke('jarvis:openUrl', String(url)),
   systemInfo: () => ipcRenderer.invoke('jarvis:systemInfo'),
+  ready: () => ipcRenderer.send('jarvis:ready'),
   hide: () => ipcRenderer.send('jarvis:hide'),
   quit: () => ipcRenderer.send('jarvis:quit'),
   setSpeaking: (on) => ipcRenderer.send('jarvis:speaking', Boolean(on)),

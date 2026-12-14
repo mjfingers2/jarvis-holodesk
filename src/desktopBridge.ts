@@ -14,6 +14,7 @@ interface Bridge {
   call(number: string, video: boolean): Promise<boolean>;
   openUrl(url: string): Promise<boolean>;
   systemInfo?(): Promise<MachineTelemetry>;
+  ready?(): void;
   hide?(): void;
   quit?(): void;
   setSpeaking?(on: boolean): void;
@@ -41,6 +42,11 @@ export function setDesktopOverlay(on: boolean): void {
 /** 맥 앱 투명 대기 화면에서 가운데 빈 곳의 마우스 클릭을 원래 화면으로 통과시킨다. */
 export function setDesktopPassthrough(on: boolean): void {
   bridge()?.setPassthrough?.(on);
+}
+
+/** 화면이 다 준비됐다고 맥 앱에 알린다 (목소리로 띄운 경우 그 즉시 깨어난다). */
+export function tellDesktopReady(): void {
+  bridge()?.ready?.();
 }
 
 /** 맥 앱 창을 메뉴 막대로 숨긴다. */

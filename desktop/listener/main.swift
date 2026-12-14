@@ -26,7 +26,14 @@ var clapUp = false
 var clapPeak = 0.0
 var clapValley: Double? = nil
 var clapFirstAt: TimeInterval? = nil
+/// 짝이든 아니든 마지막으로 소리가 튄 시각 (앞자락이 조용했는지 따질 때 쓴다)
+var clapLastBurstAt: TimeInterval? = nil
 var clapMuteUntil: TimeInterval = 0
+/// 두 박수 사이 최대 간격
+let clapMaxGap = 800.0
+/// 첫 박수 앞은 이만큼 조용해야 한다 (clapMaxGap 보다 길어야 반복음이 짝을 못 만든다).
+/// 같은 간격으로 계속 울리는 소리(알림음·노래 박자·두드림)는 파형이 박수 두 번과 똑같다.
+let clapLead = 900.0
 
 // ───────── 로컬 Whisper 폴백용 말소리 구간 검출기 (16kHz 모노) ─────────
 let targetRate = 16000.0
@@ -155,6 +162,7 @@ func feedClapBuffer(_ buffer: AVAudioPCMBuffer) {
     let high = level > floor + 12.0 && level > 26.0
 
     if now < clapMuteUntil {
+        if high && !clapUp { clapLastBurstAt = now }
         clapUp = high
         clapPeak = high ? level : 0
         clapValley = nil
@@ -174,17 +182,16 @@ func feedClapBuffer(_ buffer: AVAudioPCMBuffer) {
             clapUp = true
             clapPeak = level
             clapValley = nil
-            if let first = clapFirstAt {
-                let gap = now - first
-                if gap >= 85.0 && gap <= 1050.0 {
-                    doubled = true
-                    clapFirstAt = nil
-                } else {
-                    clapFirstAt = now
-                }
-            } else {
+            let gap = clapFirstAt == nil ? -1.0 : now - (clapFirstAt ?? 0)
+            if gap >= 85.0 && gap <= clapMaxGap {
+                doubled = true
+                clapFirstAt = nil
+            } else if clapLastBurstAt == nil || now - (clapLastBurstAt ?? 0) > clapLead {
                 clapFirstAt = now
             }
+            // 앞이 조용하지 않았으면 첫 박수로 세지 않되, 이미 세 둔 첫 박수를 지우지도 않는다
+            // (박수 한 번이 두 조각으로 잡혀도 두 번째를 놓치지 않게).
+            clapLastBurstAt = now
         }
     } else {
         if level > clapPeak { clapPeak = level }
@@ -199,7 +206,7 @@ func feedClapBuffer(_ buffer: AVAudioPCMBuffer) {
         }
     }
 
-    if !doubled, let first = clapFirstAt, now - first > 1050.0 {
+    if !doubled, let first = clapFirstAt, now - first > clapMaxGap {
         clapFirstAt = nil
         clapValley = nil
     }

@@ -7,6 +7,7 @@ import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveFolder } from './server.js';
+import { installWakeAgent, removeWakeAgent, wakeAgentInstalled } from './wakeAgent.js';
 import { transcribePcm16kBase64, warmupStt } from './stt.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,6 +24,9 @@ let listener = null;
 let listening = true;
 let jarvisSpeaking = false;
 let muteEchoUntil = 0;
+let wakeAgentOn = wakeAgentInstalled();
+/** 지킴이가 "자비스" 를 듣고 띄운 것이면 켜지자마자 바로 대기 모드로 간다 */
+const wokeByVoice = process.argv.includes('--woke-by-voice');
 
 /* ───────── 맥 기능 창구 ───────── */
 
@@ -113,6 +117,19 @@ function quitAppNow() {
 }
 
 ipcMain.handle('jarvis:systemInfo', () => readMacSystemInfo());
+let wokeSent = false;
+
+/** 지킴이가 띄운 것이면 화면이 준비되는 그 순간 깨운다 (기다리는 시간을 없앤다). */
+function wakeOnceByVoice() {
+  if (!wokeByVoice || wokeSent) return;
+  wokeSent = true;
+  wake('자비스');
+}
+
+ipcMain.on('jarvis:ready', () => {
+  wakeOnceByVoice();
+});
+
 ipcMain.on('jarvis:hide', () => {
   window?.hide();
 });
@@ -247,6 +264,23 @@ function wake(said) {
   window.webContents.send('jarvis:wake', said);
 }
 
+/** 설치된 .app 번들 경로 (.../JARVIS Holodesk.app) */
+function appBundlePath() {
+  const exe = app.getPath('exe');
+  const mac = dirname(exe); // Contents/MacOS
+  return dirname(dirname(mac));
+}
+
+async function toggleWakeAgent() {
+  if (wakeAgentOn) {
+    await removeWakeAgent();
+    wakeAgentOn = false;
+  } else {
+    wakeAgentOn = await installWakeAgent(app.getAppPath(), appBundlePath());
+  }
+  buildTray();
+}
+
 function setListening(on) {
   listening = on;
   if (!on) {
@@ -282,6 +316,10 @@ function buildTray() {
       {
         label: listening ? '✓ "자비스" 듣는 중' : '귀 닫음',
         click: () => setListening(!listening),
+      },
+      {
+        label: wakeAgentOn ? '✓ 꺼져 있어도 부르면 켜기' : '꺼져 있을 땐 안 들음',
+        click: () => void toggleWakeAgent(),
       },
       { type: 'separator' },
       { label: '끝내기', click: () => quitAppNow() },
@@ -395,9 +433,20 @@ app.whenReady().then(async () => {
   buildMenu();
   buildTray();
   void warmupStt().catch(() => {});
-  await askForMedia();
+  // 권한 창은 창 띄우는 것을 막지 않게 뒤에서 돌린다 (이미 허락돼 있으면 아무 일도 안 한다).
+  void askForMedia();
   await createWindow();
   startListening();
+  // 앱이 꺼져 있을 때도 불리게 — 로그인 때마다 도는 배경 지킴이를 등록/갱신한다.
+  if (app.isPackaged) {
+    void installWakeAgent(app.getAppPath(), appBundlePath()).then((ok) => {
+      wakeAgentOn = ok;
+      buildTray();
+    });
+  }
+  // 지킴이가 듣고 띄운 것이면 버튼을 누를 것 없이 곧바로 대기 모드로 들어간다.
+  // 보통은 화면이 'jarvis:ready' 를 보내는 순간 깨어나고, 그 신호가 안 오면 3초 뒤 그냥 깨운다.
+  if (wokeByVoice) setTimeout(wakeOnceByVoice, 3000);
   app.on('activate', () => {
     if (!window) void createWindow();
     else window.show();

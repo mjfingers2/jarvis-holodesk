@@ -60,6 +60,7 @@ import {
   setDesktopOverlay,
   setDesktopPassthrough,
   setDesktopSpeaking,
+  tellDesktopReady,
 } from './desktopBridge';
 import { createStage, type Stage, type ViewMode, type ViewOptions } from './render/stage';
 import type { GearView } from './render/gearLayer';
@@ -270,6 +271,8 @@ function chirp(): void {
 
 // 맥 앱: 어디서든 "자비스" 나 박수 두 번이면 창이 앞으로 나오고 화면이 쓸려 바뀐다.
 if (isDesktop()) {
+  // 맥에서는 투명 오버레이라 뒤의 내 화면이 비쳐야 한다 — 검은 배경판을 깐 채로 두지 않는다.
+  document.documentElement.classList.add('on-mac');
   bootLine.textContent = '“자비스” 하고 부르거나 박수 두 번, 또는 아래를 누르세요';
   window.setInterval(() => {
     const sp = voice.speaking();
@@ -316,11 +319,15 @@ async function runBoot(): Promise<void> {
   booting = true;
   bootStart.disabled = true;
   bootStart.textContent = '깨우는 중…';
-  const opening = `${greet(moodNow(), Math.random())} 무엇을 도와드릴까요?`;
+  // 맥 앱은 부르면 곧바로 떠야 한다 — 부팅 글귀 연출과 긴 인사는 웹에서만 한다.
+  const quick = isDesktop();
+  const opening = quick ? replyFor('wake') : `${greet(moodNow(), Math.random())} 무엇을 도와드릴까요?`;
   voice.warmup?.([opening, replyFor('wake'), replyFor('open'), replyFor('scan')]);
-  for (const line of BOOT_LINES) {
-    bootLine.textContent = line;
-    await wait(160);
+  if (!quick) {
+    for (const line of BOOT_LINES) {
+      bootLine.textContent = line;
+      await wait(160);
+    }
   }
   booting = false;
   await wakeUp(opening);
@@ -525,13 +532,21 @@ function triggerClapCall(): void {
   if (now - lastClapTriggeredAt < 1500) return;
   lastClapTriggeredAt = now;
   clapState = hushClaps(clapState, now, 1500);
-  setHeard('박수 두 번 — 자비스 호출');
   lastHeardAt = now;
   if (!awake) {
+    setHeard('박수 두 번 — 자비스 호출');
     playSweep();
     void runBoot();
     return;
   }
+  // 맥 앱에서는 박수가 스위치다 — 떠 있을 때 또 치면 닫고 배경 지킴이에게 귀를 넘긴다.
+  if (isDesktop()) {
+    setHeard('박수 두 번 — 자비스 닫기');
+    playSweep();
+    window.setTimeout(quitDesktopApp, 220);
+    return;
+  }
+  setHeard('박수 두 번 — 자비스 호출');
   answerCall();
 }
 
@@ -1828,3 +1843,6 @@ function clearAll(): void {
   resultBox.innerHTML = '<p class="empty">스캔 2개를 모으면 합칠 수 있어요.</p>';
   say('clear');
 }
+
+// 화면이 다 준비됐다고 맥 앱에 알린다 — 목소리로 띄운 경우 이 순간 바로 깨어난다.
+tellDesktopReady();
