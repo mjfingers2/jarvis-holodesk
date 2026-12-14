@@ -167,6 +167,8 @@ let machineInfo: MachineTelemetry | null = null;
 /** 자비스가 말한 직후 잔향이 마이크로 되들어오는 시간(ms) */
 let ignoreMicUntil = 0;
 let lastDesktopSpeaking = false;
+/** 말을 시작하자마자 소리가 나기 전까지의 틈 — 이 사이에 제 목소리를 남의 말로 듣지 않게 붙잡아 둔다 */
+let speakHoldUntil = 0;
 let camera: Camera | null = null;
 let hands: HandReader | null = null;
 let faces: FaceReader | null = null;
@@ -275,7 +277,7 @@ if (isDesktop()) {
   document.documentElement.classList.add('on-mac');
   bootLine.textContent = '“자비스” 하고 부르거나 박수 두 번, 또는 아래를 누르세요';
   window.setInterval(() => {
-    const sp = voice.speaking();
+    const sp = voice.speaking() || performance.now() < speakHoldUntil;
     if (sp !== lastDesktopSpeaking) {
       lastDesktopSpeaking = sp;
       setDesktopSpeaking(sp);
@@ -1174,6 +1176,9 @@ async function askAndSpeak(question: string, withScreen: boolean): Promise<void>
 function speak(line: string): void {
   if (line === '') return;
   ignoreMicUntil = performance.now() + 500;
+  // 말소리가 실제로 나기까지 걸리는 틈 동안에도 "말하는 중" 으로 둔다 —
+  // 안 그러면 80ms 뒤 점검에서 false 로 돌아가, 제 인사말을 사용자 말로 알아듣는다.
+  speakHoldUntil = performance.now() + 1500;
   setDesktopSpeaking(true);
   lastDesktopSpeaking = true;
   if (hud.hidden) standbyLine.textContent = line;

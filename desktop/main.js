@@ -231,7 +231,11 @@ function dispatchFinalSaid(raw) {
     wake(said);
     return;
   }
-  if (window?.isVisible()) window.webContents.send('jarvis:heard', said);
+  if (window?.isVisible()) {
+    // 자비스는 곧 대답한다 — 그 사이에 제 목소리를 또 사용자 말로 듣지 않게 귀를 잠깐 막는다
+    muteEchoUntil = Date.now() + 2500;
+    window.webContents.send('jarvis:heard', said);
+  }
 }
 
 function handleHeard(line) {
@@ -271,6 +275,13 @@ function handleHeard(line) {
     return;
   }
 
+  if (message.fallback === 'whisper') {
+    // 맥 받아쓰기(시스템 설정 ▸ 키보드 ▸ 받아쓰기)가 꺼져 있으면 애플 음성 인식이 한 마디도 못 알아듣는다.
+    log(`애플 음성 인식 못 씀 (${message.error}) — 로컬 Whisper 로 듣는다`);
+    void warmupStt().catch(() => {});
+    return;
+  }
+
   if (typeof message.error === 'string' || typeof message.mic === 'string' || message.ready === true) {
     log(`listener 상태 ${line}`);
     return;
@@ -292,6 +303,8 @@ function handleHeard(line) {
 function wake(said) {
   log(`깨우기 "${said}"`);
   if (!window) return;
+  // 깨우면 반드시 인사가 나간다 — 그 인사를 제가 다시 받아적지 않게 미리 귀를 막는다
+  muteEchoUntil = Date.now() + 2500;
   if (!window.isVisible()) window.show();
   window.focus();
   window.webContents.send('jarvis:wake', said);

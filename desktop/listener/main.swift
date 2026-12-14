@@ -19,6 +19,11 @@ var committedText = ""
 var silenceTimer: Timer?
 var sessionStartedAt = Date()
 var speechArmed = false
+/// 음성 인식이 연달아 실패한 횟수 (한 마디도 못 알아들은 채로)
+var speechFailures = 0
+/// 인식 묶음 번호. 새 묶음을 열면 앞 묶음의 뒤늦은 응답(취소 오류 등)은 버린다 —
+/// 안 버리면 "취소 오류 → 다시 켜기 → 또 취소" 고리에 빠져 한 번 알아들은 뒤 영영 먹는다.
+var sessionId = 0
 
 // ───────── 생 마이크 파형 기반 박수 두 번 감지 ─────────
 var clapFloor: Double? = nil
@@ -56,6 +61,39 @@ var vadActive = false
 var vadVoiceFrames = 0
 var vadSilenceFrames = 0
 var vadFloor = 0.006
+
+// ───────── 애플 음성 인식용 앞자락 보관 ─────────
+// 인식 묶음을 새로 열면 그 사이 들어온 소리가 통째로 사라져 "자비스" 가 "비" 로 들린다.
+// 최근 1.5초치를 늘 쥐고 있다가 새 묶음에 먼저 부어 넣어 앞자락을 되살린다.
+let speechPreRollSeconds = 1.5
+var speechPreRoll: [AVAudioPCMBuffer] = []
+var speechPreRollFrames = 0
+let speechPreRollLock = NSLock()
+
+/// 탭이 건네준 버퍼는 콜백이 끝나면 못 쓴다 — 복사해서 들고 있는다.
+func copyBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+    guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength),
+          let src = buffer.floatChannelData, let dst = copy.floatChannelData else { return nil }
+    copy.frameLength = buffer.frameLength
+    let channels = Int(buffer.format.channelCount)
+    for c in 0..<channels {
+        dst[c].update(from: src[c], count: Int(buffer.frameLength))
+    }
+    return copy
+}
+
+func rememberPreRoll(_ buffer: AVAudioPCMBuffer, sampleRate: Double) {
+    guard let copy = copyBuffer(buffer) else { return }
+    let limit = Int(sampleRate * speechPreRollSeconds)
+    speechPreRollLock.lock()
+    speechPreRoll.append(copy)
+    speechPreRollFrames += Int(copy.frameLength)
+    while speechPreRollFrames > limit, let first = speechPreRoll.first {
+        speechPreRollFrames -= Int(first.frameLength)
+        speechPreRoll.removeFirst()
+    }
+    speechPreRollLock.unlock()
+}
 
 func emit(_ object: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: object),
@@ -261,7 +299,8 @@ func startSession() {
     }
     stopSession()
     lastPartial = ""
-    committedText = ""
+    // committedText 는 지우지 않는다 — 앞자락을 다시 들려주므로, 방금 알아들은 말을
+    // 새 묶음이 또 알아들어 두 번 보내는 것을 막는다.
     sessionStartedAt = Date()
 
     let fresh = SFSpeechAudioBufferRecognitionRequest()
@@ -270,13 +309,22 @@ func startSession() {
         fresh.requiresOnDeviceRecognition = true
     }
     request = fresh
+    // 묶음을 여는 사이 흘러간 소리부터 들려준다 (말 첫머리가 잘리지 않게)
+    speechPreRollLock.lock()
+    let warm = speechPreRoll
+    speechPreRollLock.unlock()
+    for buffer in warm { fresh.append(buffer) }
+    sessionId += 1
+    let myId = sessionId
 
     task = recognizer.recognitionTask(with: fresh) { result, error in
         DispatchQueue.main.async {
+            guard myId == sessionId else { return }
             if let result {
                 let said = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !said.isEmpty {
                     if said != lastPartial {
+                        speechFailures = 0
                         lastPartial = said
                         emit(["text": said, "final": false])
                         scheduleSilenceCommit()
@@ -292,11 +340,26 @@ func startSession() {
                     }
                 }
             }
-            if error != nil {
+            if let error {
                 let leftover = lastPartial.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !leftover.isEmpty && leftover != committedText {
                     committedText = leftover
                     emit(["text": leftover, "final": true])
+                }
+                if leftover.isEmpty {
+                    speechFailures += 1
+                } else {
+                    speechFailures = 0
+                }
+                // 맥 받아쓰기(Dictation)가 꺼져 있으면 애플 음성 인식은 한 마디도 못 알아듣는다.
+                // 그대로 두면 귀가 먹은 채로 돌므로, 로컬 Whisper 로 귀를 넘긴다.
+                let ns = error as NSError
+                let disabled = ns.domain == "kLSRErrorDomain" && (ns.code == 201 || ns.code == 203)
+                if disabled || speechFailures >= 3 {
+                    emit(["error": "speech-off:\(ns.domain):\(ns.code)", "fallback": "whisper"])
+                    speechArmed = false
+                    stopSession()
+                    return
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     startSession()
@@ -313,6 +376,7 @@ func startEngine() {
     input.removeTap(onBus: 0)
     input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
         request?.append(buffer)
+        rememberPreRoll(buffer, sampleRate: rate)
         feedClapBuffer(buffer)
         feedVad16k(buffer, sampleRate: rate)
     }
@@ -327,7 +391,13 @@ func startEngine() {
 }
 
 Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
-    if speechArmed && lastPartial.isEmpty && Date().timeIntervalSince(sessionStartedAt) >= sessionSeconds {
+    guard speechArmed else { return }
+    // 인식기가 잠깐 없어서 묶음을 못 연 경우엔 바로 다시 켠다 (예전엔 50초를 기다렸다)
+    if task == nil {
+        startSession()
+        return
+    }
+    if lastPartial.isEmpty && Date().timeIntervalSince(sessionStartedAt) >= sessionSeconds {
         startSession()
     }
 }
